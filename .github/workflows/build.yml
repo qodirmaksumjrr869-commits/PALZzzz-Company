@@ -120,10 +120,18 @@ jobs:
             echo "GAGAL: $1"
             adb logcat -d > test-result/logcat.txt
             adb exec-out screencap -p > test-result/layar.png || true
-            echo "===== PENYEBAB CRASH (ringkas) ====="
-            grep -n -E "FATAL EXCEPTION|AndroidRuntime|UnsatisfiedLinkError|Fatal signal|SIGSEGV|SIGABRT|panicked|miniquad|macroquad|libc    : |DEBUG   :|backtrace|ActivityManager: (Process|Start proc|Displayed)|$PKG" test-result/logcat.txt | tail -n 80
-            echo "===== 60 BARIS TERAKHIR LOGCAT ====="
-            tail -n 60 test-result/logcat.txt
+            echo "===== 40 BARIS TERAKHIR LOGCAT (biasanya hanya noise sistem) ====="
+            tail -n 40 test-result/logcat.txt | cut -c1-200
+            grep -E "FATAL EXCEPTION|AndroidRuntime|UnsatisfiedLinkError|Fatal signal|SIGSEGV|SIGABRT|SIGILL|panicked|miniquad|macroquad|DEBUG   :|backtrace|OpenSL|AudioTrack|E libc|Abort|died|$PKG" test-result/logcat.txt | grep -v -E "netd|memtrack|ConnectivityService|DnsManager" | tail -n 40 | cut -c1-260 > test-result/penyebab.txt
+            echo "===== PENYEBAB CRASH (BACA INI) ====="
+            cat test-result/penyebab.txt
+            {
+              echo "## Game gagal: $1"
+              echo '```'
+              cat test-result/penyebab.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Game crash::$(head -n 12 test-result/penyebab.txt | cut -c1-200 | sed ':a;N;$!ba;s/\n/%0A/g')"
             exit 1
           }
 
