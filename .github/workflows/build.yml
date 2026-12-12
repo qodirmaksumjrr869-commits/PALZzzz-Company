@@ -122,7 +122,10 @@ jobs:
             adb exec-out screencap -p > test-result/layar.png || true
             echo "===== 40 BARIS TERAKHIR LOGCAT (biasanya hanya noise sistem) ====="
             tail -n 40 test-result/logcat.txt | cut -c1-200
-            grep -E "FATAL EXCEPTION|AndroidRuntime|UnsatisfiedLinkError|Fatal signal|SIGSEGV|SIGABRT|SIGILL|panicked|miniquad|macroquad|DEBUG   :|backtrace|OpenSL|AudioTrack|E libc|Abort|died|$PKG" test-result/logcat.txt | grep -v -E "netd|memtrack|ConnectivityService|DnsManager" | tail -n 40 | cut -c1-260 > test-result/penyebab.txt
+            {
+              echo "### crash buffer"; adb logcat -b crash -d | cut -c1-300 | tail -n 40
+              echo "### linker / panic / game"; grep -E "dlopen|UnsatisfiedLinkError|linker|cannot locate symbol|Fatal signal|SIGSEGV|SIGABRT|panicked|miniquad|macroquad|OpenSL|EGL|libEGL|GLES|$PKG" test-result/logcat.txt | grep -v -E "netd|memtrack|ConnectivityService|DnsManager|BroadcastQueue" | cut -c1-300 | tail -n 60
+            } > test-result/penyebab.txt
             echo "===== PENYEBAB CRASH (BACA INI) ====="
             cat test-result/penyebab.txt
             {
@@ -184,3 +187,11 @@ jobs:
           name: hasil-uji-emulator
           path: test-result
           if-no-files-found: warn
+
+      - name: Unggah ringkasan penyebab crash (kecil)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: penyebab-crash
+          path: test-result/penyebab.txt
+          if-no-files-found: ignore
