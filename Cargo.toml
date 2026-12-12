@@ -1,5 +1,5 @@
 [package]
-name = "palzzzyy-company"
+name = "company"
 version = "0.1.0"
 edition = "2021"
 description = "PALZzzyy Company - Space Horror pseudo-3D (raycasting) game written in Rust"
