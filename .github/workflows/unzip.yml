@@ -1,0 +1,78 @@
+name: Unzip proyek
+
+# Cara pakai (cocok dari HP): upload file .zip proyek ke root repo lewat GitHub web,
+# workflow ini mengekstraknya, menghapus .zip, commit, lalu memicu build.yml.
+# Catatan: GITHUB_TOKEN tidak boleh mengubah .github/workflows, jadi folder itu
+# DILEWATI. Upload build.yml dan unzip.yml secara manual (sekali saja).
+
+on:
+  push:
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: 'Path file zip (kosongkan = semua *.zip di root)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak zip
+        id: extract
+        env:
+          ZIP_INPUT: ${{ github.event.inputs.zip_path }}
+        run: |
+          set -e
+          shopt -s nullglob
+          if [ -n "$ZIP_INPUT" ]; then files=("$ZIP_INPUT"); else files=(*.zip); fi
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Tidak ada file zip."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for z in "${files[@]}"; do
+            echo "Mengekstrak $z"
+            tmp=$(mktemp -d)
+            unzip -q -o "$z" -d "$tmp"
+            # jika isi zip hanya satu folder, naikkan isinya ke root
+            entries=("$tmp"/*)
+            if [ ${#entries[@]} -eq 1 ] && [ -d "${entries[0]}" ]; then
+              src="${entries[0]}"
+            else
+              src="$tmp"
+            fi
+            # jangan menimpa workflow (tidak diizinkan untuk GITHUB_TOKEN)
+            rm -rf "$src/.github"
+            cp -a "$src"/. .
+            rm -f "$z"
+            rm -rf "$tmp"
+          done
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit hasil ekstrak
+        if: steps.extract.outputs.found == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Tidak ada perubahan."
+          else
+            git commit -m "Ekstrak proyek dari zip"
+            git push
+          fi
+
+      - name: Picu build APK
+        if: steps.extract.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref "${GITHUB_REF_NAME}" || echo "Jalankan build.yml manual dari tab Actions."

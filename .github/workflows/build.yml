@@ -1,0 +1,63 @@
+name: Build PALZzzyy Company (APK Android)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit test (desktop)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pasang dependency sistem
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --release
+
+  apk:
+    name: Build APK Android
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: apk-${{ runner.os }}-${{ hashFiles('Cargo.toml') }}
+          restore-keys: apk-${{ runner.os }}-
+
+      - name: Build APK (cargo-quad-apk di Docker)
+        run: |
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE":/root/src \
+            -v "$HOME/.cargo/registry":/root/.cargo/registry \
+            -v "$HOME/.cargo/git":/root/.cargo/git \
+            -w /root/src \
+            notfl3/cargo-apk \
+            bash -c "rustup update stable && rustup default stable && rustup target add armv7-linux-androideabi aarch64-linux-android && cargo quad-apk build --release"
+
+      - name: Cari APK
+        run: |
+          sudo chown -R "$USER" target || true
+          find target -name '*.apk' -print
+
+      - name: Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PALZzzyy-Company-apk
+          path: target/android-artifacts/release/apk/*.apk
+          if-no-files-found: error
