@@ -18,6 +18,16 @@ pub struct HudInfo<'a> {
     pub fx: Effects,
     pub flash: f32,
     pub net: Option<String>,
+    /// kemiringan pandang vertikal (untuk memproyeksikan bar darah)
+    pub pitch: f32,
+    /// titik bidik tepat di alien
+    pub aim_hit: bool,
+    /// sisa detik penanda "kena" (X)
+    pub hit_marker: f32,
+    /// sisa detik garis tembakan senjata jarak jauh
+    pub tracer: f32,
+    /// 0..1 melebarnya titik bidik saat menyerang
+    pub spread: f32,
 }
 
 fn right_text(text: &str, rx: f32, y: f32, size: f32, color: Color) {
@@ -71,27 +81,73 @@ fn status(me: &PlayerData, fx: &Effects, k: f32) {
     draw_text("O2", bx - 2.0 * k, by - 4.0 * k, 11.0 * k, orange());
 }
 
-fn slots(me: &PlayerData, k: f32) {
-    let s = 34.0 * k;
-    let gap = 8.0 * k;
-    let x0 = screen_width() * 0.5 - (s * 4.0 + gap * 3.0) * 0.5;
-    let y = screen_height() - s - 8.0 * k;
-    for i in 0..4 {
-        let x = x0 + i as f32 * (s + gap);
-        let stack = me.inv.stacks.get(i);
-        let eq = stack.map_or(false, |st| me.inv.is_equipped(st.kind));
-        let col = if eq { orange() } else { Color::new(0.55, 0.4, 0.95, 0.85) };
-        let c = 9.0 * k;
-        for (px, py, dx, dy) in [(x, y, 1.0, 1.0), (x + s, y, -1.0, 1.0), (x, y + s, 1.0, -1.0), (x + s, y + s, -1.0, -1.0)] {
-            draw_line(px, py, px + c * dx, py, 2.0 * k, col);
-            draw_line(px, py, px, py + c * dy, 2.0 * k, col);
+/// Titik bidik berbentuk +; merah saat tepat mengenai alien.
+fn crosshair(cx: f32, cy: f32, k: f32, hot: bool, hit: f32, spread: f32) {
+    let col = if hot { Color::new(1.0, 0.15, 0.1, 1.0) } else { Color::new(1.0, 1.0, 1.0, 0.9) };
+    let gap = (3.0 + spread * 5.0) * k;
+    let len = 7.0 * k;
+    let t = 1.8 * k;
+    draw_line(cx - gap - len, cy, cx - gap, cy, t, col);
+    draw_line(cx + gap, cy, cx + gap + len, cy, t, col);
+    draw_line(cx, cy - gap - len, cx, cy - gap, t, col);
+    draw_line(cx, cy + gap, cx, cy + gap + len, t, col);
+    draw_circle(cx, cy, 1.0 * k, col);
+    if hit > 0.0 {
+        let a = (hit / 0.25).clamp(0.0, 1.0);
+        let m = Color::new(1.0, 0.3, 0.2, a);
+        let (n, f) = (6.0 * k, 12.0 * k);
+        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            draw_line(cx + sx * n, cy + sy * n, cx + sx * f, cy + sy * f, 2.0 * k, m);
         }
-        if let Some(st) = stack {
-            icons::item(st.kind, x + 6.0 * k, y + 5.0 * k, 22.0 * k);
-            if st.qty > 1 {
-                draw_text(&format!("{}", st.qty), x + s - 10.0 * k, y + s - 3.0 * k, 11.0 * k, WHITE);
-            }
+    }
+}
+
+/// Bio-Scan Goggles: layar kehijauan + bar darah alien (sehat / terluka / sekarat).
+fn goggles(h: &HudInfo, k: f32) {
+    let sw = screen_width();
+    let sh = screen_height();
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.1, 0.9, 0.35, 0.11));
+    let step = (3.0 * k).max(2.0);
+    let mut y = 0.0;
+    while y < sh {
+        draw_rectangle(0.0, y, sw, 1.0, Color::new(0.0, 0.3, 0.1, 0.10));
+        y += step;
+    }
+    text_c("BIO-SCAN AKTIF", sw * 0.5, 30.0 * k, 11.0 * k, Color::new(0.5, 1.0, 0.6, 0.9));
+    let me = h.me;
+    let f = V2::from_angle(me.angle);
+    let rt = V2::new(-f.y, f.x);
+    let fs = sw * 0.5 / crate::engine::camera::FOV_T;
+    let horizon = sh * 0.5 + (h.pitch * fs).clamp(-0.45 * sh, 0.45 * sh);
+    for a in &h.world.aliens {
+        if a.state == crate::aliens::AiState::Dead || a.hidden {
+            continue;
         }
+        let rel = a.pos - me.pos;
+        let z = rel.dot(f);
+        if z < 0.6 || z > 24.0 {
+            continue;
+        }
+        let x = rel.dot(rt);
+        let sp = a.species();
+        let sx = sw * 0.5 + x / z * fs;
+        if sx < -40.0 || sx > sw + 40.0 {
+            continue;
+        }
+        let head = sp.size * 1.3 * 1.05 + 0.1;
+        let sy = horizon - (head - 0.66) / z * fs;
+        let frac = (a.hp / sp.hp.max(1.0)).clamp(0.0, 1.0);
+        let bw = (sp.size * 1.3 * 0.9 * fs / z).clamp(26.0, 120.0);
+        let bh = 5.0 * k;
+        let (col, label) = if frac <= 0.25 {
+            (Color::new(1.0, 0.2, 0.15, 1.0), "SEKARAT!")
+        } else if frac <= 0.66 {
+            (Color::new(1.0, 0.85, 0.2, 1.0), "TERLUKA")
+        } else {
+            (Color::new(0.3, 1.0, 0.4, 1.0), "SEHAT")
+        };
+        bar(sx - bw * 0.5, sy - bh - 12.0 * k, bw, bh, frac, col);
+        text_c(label, sx, sy - bh - 18.0 * k, 10.0 * k, col);
     }
 }
 
@@ -116,10 +172,14 @@ pub fn draw(h: &HudInfo) {
 
     // siluet badan (HP), busur stamina, batang O2, dan beban
     status(me, &h.fx, k);
-    // titik bidik
-    draw_circle(sw * 0.5, sh * 0.5, 2.2 * k, Color::new(1.0, 1.0, 1.0, 0.9));
-    // empat slot barang
-    slots(me, k);
+    // titik bidik +
+    crosshair(sw * 0.5, sh * 0.5, k, h.aim_hit, h.hit_marker, h.spread);
+    if h.tracer > 0.0 {
+        draw_line(sw * 0.66, sh * 0.8, sw * 0.5, sh * 0.5, 2.0 * k, Color::new(0.5, 1.0, 0.9, (h.tracer / 0.12).clamp(0.0, 1.0)));
+    }
+    if h.fx.goggles {
+        goggles(h, k);
+    }
 
     // lokasi + jam
     let loc = match h.world.location {
@@ -147,18 +207,18 @@ pub fn draw(h: &HudInfo) {
     // perjalanan
     if let Some(t) = &h.world.company.ship.travel {
         let w = 220.0 * k;
-        text_c(&format!("MENUJU {}  {}%", t.to.def().name, (t.progress * 100.0) as i32), sw * 0.5, sh - 94.0 * k, 15.0 * k, c_accent());
-        bar(sw * 0.5 - w * 0.5, sh - 84.0 * k, w, 10.0 * k, t.progress, c_accent());
+        text_c(&format!("MENUJU {}  {}%", t.to.def().name, (t.progress * 100.0) as i32), sw * 0.5, sh - 118.0 * k, 15.0 * k, c_accent());
+        bar(sw * 0.5 - w * 0.5, sh - 108.0 * k, w, 10.0 * k, t.progress, c_accent());
     }
 
     // prompt interaksi
     if let Some(p) = &h.prompt {
-        let y = sh - 62.0 * k;
+        let y = sh - 86.0 * k;
         text_c(&format!("[AKSI] {}", p), sw * 0.5, y, 17.0 * k, Color::new(1.0, 1.0, 0.5, 1.0));
     }
 
     if let Some(n) = &h.net {
-        text_c(n, sw * 0.5, sh - 14.0 * k, 12.0 * k, c_warn());
+        text_c(n, sw * 0.5, sh - 98.0 * k, 12.0 * k, c_warn());
     }
 
     // radar / scanner
@@ -196,6 +256,9 @@ pub fn draw(h: &HudInfo) {
             }
         }
         for a in &h.world.aliens {
+            if a.state == crate::aliens::AiState::Dead {
+                continue;
+            }
             let d = a.pos.dist(me.pos);
             let moving = a.state != crate::aliens::AiState::Idle;
             let thermal = h.fx.thermal > 0.0 && d < h.fx.thermal;

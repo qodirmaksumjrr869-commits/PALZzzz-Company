@@ -44,13 +44,17 @@ pub struct Builder {
     origin: P3,
     fwd: (f32, f32),
     scale: f32,
+    /// miring ke depan (radian, rotasi sumbu x lokal); positif = condong maju
+    lean: f32,
+    /// miring ke samping (radian, rotasi sumbu z lokal); dipakai untuk roboh/oleng
+    roll: f32,
     /// true = koordinat sudah koordinat dunia (tanpa transformasi)
     raw: bool,
 }
 
 impl Builder {
     pub fn new(ambient: f32, sun: f32) -> Builder {
-        Builder { tris: Vec::new(), ambient, sun, origin: [0.0; 3], fwd: (0.0, 1.0), scale: 1.0, raw: true }
+        Builder { tris: Vec::new(), ambient, sun, origin: [0.0; 3], fwd: (0.0, 1.0), scale: 1.0, lean: 0.0, roll: 0.0, raw: true }
     }
 
     /// Tempatkan model lokal: +z lokal menghadap sudut `yaw` (di bidang peta).
@@ -58,13 +62,23 @@ impl Builder {
         self.origin = origin;
         self.fwd = (yaw.cos(), yaw.sin());
         self.scale = scale;
+        self.lean = 0.0;
+        self.roll = 0.0;
         self.raw = false;
+    }
+
+    /// Atur kemiringan model yang sedang ditempatkan (animasi lari, roboh, dan oleng).
+    pub fn set_tilt(&mut self, lean: f32, roll: f32) {
+        self.lean = lean;
+        self.roll = roll;
     }
 
     pub fn reset(&mut self) {
         self.origin = [0.0; 3];
         self.fwd = (0.0, 1.0);
         self.scale = 1.0;
+        self.lean = 0.0;
+        self.roll = 0.0;
         self.raw = true;
     }
 
@@ -74,11 +88,22 @@ impl Builder {
         }
         let (fx, fz) = self.fwd;
         let s = self.scale;
-        [
-            self.origin[0] + (-fz * p[0] + fx * p[2]) * s,
-            self.origin[1] + p[1] * s,
-            self.origin[2] + (fx * p[0] + fz * p[2]) * s,
-        ]
+        let (mut x, mut y, mut z) = (p[0] * s, p[1] * s, p[2] * s);
+        if self.lean != 0.0 {
+            let (sl, cl) = self.lean.sin_cos();
+            let ny = y * cl - z * sl;
+            let nz = y * sl + z * cl;
+            y = ny;
+            z = nz;
+        }
+        if self.roll != 0.0 {
+            let (sr, cr) = self.roll.sin_cos();
+            let nx = x * cr - y * sr;
+            let ny = x * sr + y * cr;
+            x = nx;
+            y = ny;
+        }
+        [self.origin[0] + (-fz * x + fx * z), self.origin[1] + y, self.origin[2] + (fx * x + fz * z)]
     }
 
     pub fn light(&self, n: P3) -> f32 {

@@ -32,3 +32,14 @@ Tidak ada server relay online bawaan; untuk internet, forward port UDP 47777 ata
 - Toko (kios 3D dengan penjaga) dan dapur/lab (kompor 3D, slot antrean, kartu resep bergambar).
 - HUD oranye bergaya horor industri: siluet tubuh, lingkar stamina, O2, 4 slot barang, tombol sentuh berikon.
 - Pengaturan "Render Scale" menentukan tinggi resolusi render (turunkan jika HP terasa lambat).
+
+## Pembaruan v0.3
+- Selalu landscape (manifest `sensorLandscape` + layar penjaga bila sempat portrait).
+- Kamera: sensitivitas horizontal & vertikal, pandangan atas/bawah, opsi balik vertikal (Pengaturan).
+- Perbaikan sentuhan yang "kadang tidak terbaca": ketukan singkat yang mulai dan berakhir dalam satu frame kini tetap terdeteksi.
+- Jendela pesawat menampilkan pemandangan luar (bintang, planet yang diorbit, matahari, garis kecepatan saat terbang).
+- Animasi monster: langkah mengikuti jarak tempuh, condong saat berlari, menerkam, kilat + terdorong saat terkena pukul, roboh saat mati.
+- Animasi memukul/menembak di layar, titik bidik `+` (merah saat kena alien), tanda X saat serangan kena, bidik otomatis (bisa dimatikan).
+- Hotbar 10 slot (ketuk untuk memilih/mengisi, tombol UBAH untuk mengganti) + 4 slot khusus senjata (D = dekat, J = jauh).
+- Marketplace: tab Senjata (Plasma Blade, Shock Baton, Power Hammer, Pulse Pistol, Plasma Rifle, Scatter Cannon) dan Bio-Scan Goggles (layar kehijauan + bar darah alien: SEHAT / TERLUKA / SEKARAT).
+- Keyboard: 1-0 pilih hotbar, Q ganti senjata.

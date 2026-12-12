@@ -19,6 +19,13 @@ const ROE: Art = ["..........", "....vv....", "..vvwvvv..", "..vwvvvv..", "vvvvv
 const PACKFOOD: Art = ["..........", "dddddddddd", ".wwwwwwww.", ".wggggggw.", ".wgrrrrgw.", ".wgrppr.w.", ".wggggggw.", ".wwwwwwww.", "dddddddddd", ".........."];
 const MEDKIT: Art = ["..........", "...dddd...", "...d..d...", ".wwwwwwww.", ".wwwrrwww.", ".wrrrrrrw.", ".wrrrrrrw.", ".wwwrrwww.", ".wwwwwwww.", ".........."];
 const CHIP: Art = ["..y.y.y...", ".dddddddd.", "yddddddddy", ".ddggggdd.", "yddgkkgddy", ".ddgkkgdd.", "yddggggddy", ".dddddddd.", "yddddddddy", "..y.y.y..."];
+const GOGGLES: Art = ["..........", "..........", ".dd....dd.", "dggggggggd", "dgkkggkkgd", "dgkwggkwgd", ".dgkkggkkd", "..dddddd..", "..........", ".........."];
+const BLADE: Art = ["........cc", ".......cwc", "......cwc.", ".....cwc..", "....cwc...", "..dcwc....", "..dd......", ".dod......", "oo........", "o........."];
+const BATON: Art = ["........yy", ".......yyy", "......ddy.", ".....dd...", "....dd....", "...dd.....", "..oo......", ".oo.......", "oo........", "o........."];
+const HAMMER: Art = [".dddddd...", ".dwwwwd...", ".dddddd...", "...oo.....", "...oo.....", "...oo.....", "...oo.....", "...oo.....", "...oo.....", "...dd....."];
+const PISTOL: Art = ["..........", "..........", ".dddddddd.", ".dkkkkkgd.", ".dddddddd.", ".dd.dd....", ".dd.d.....", ".dd.......", ".dd.......", ".........."];
+const RIFLE: Art = ["..........", "..........", "..........", "dddddddddd", "dkkkkkgggd", "dddddddddd", "dd..dd....", "dd..d.....", "..........", ".........."];
+const CANNON: Art = ["..........", "dddddddddd", "dkkkkkkggd", "dddddddddd", "dddddddddd", "dkkkkkkggd", "dddddddddd", "dd.dd.....", "dd........", ".........."];
 const LOCK: Art = ["..........", "...dddd...", "..dd..dd..", "..d....d..", ".wwwwwwww.", ".wwwwwwww.", ".wwwddwww.", ".wwwddwww.", ".wwwwwwww.", ".........."];
 
 fn colour(ch: char) -> Option<Color> {
@@ -68,6 +75,13 @@ fn art_of(k: ItemKind) -> &'static Art {
         K::AlienProteinPack | K::GalacticNutrientBar | K::PremiumSpaceMeal => &PACKFOOD,
         K::MedKit => &MEDKIT,
         K::DataChip => &CHIP,
+        K::BioGoggles => &GOGGLES,
+        K::PlasmaBlade => &BLADE,
+        K::ShockBaton => &BATON,
+        K::PowerHammer => &HAMMER,
+        K::PulsePistol => &PISTOL,
+        K::PlasmaRifle => &RIFLE,
+        K::ScatterCannon => &CANNON,
     }
 }
 

@@ -22,6 +22,57 @@ pub struct SpriteDraw {
     pub lift: f32,
     /// arah hadap (radian, di bidang peta)
     pub yaw: f32,
+    /// pose animasi (langkah, serangan, terkena pukul)
+    pub pose: models::Pose,
+    /// 0..1 progres roboh (makhluk mati)
+    pub fall: f32,
+}
+
+/// Pemandangan di luar jendela pesawat (planet yang diorbit atau tujuan perjalanan).
+#[derive(Clone, Copy)]
+pub struct SpaceView {
+    pub planet: bool,
+    /// tema planet (1 Mars ... 6 Uranus)
+    pub theme: u8,
+    pub col: [u8; 3],
+    pub glow: [u8; 3],
+    /// radius sudut planet
+    pub radius: f32,
+    /// 0..1 kecepatan lompat antarplanet (bintang memanjang)
+    pub warp: f32,
+}
+
+impl SpaceView {
+    pub fn empty() -> SpaceView {
+        SpaceView { planet: false, theme: 1, col: [150, 120, 100], glow: [200, 150, 120], radius: 0.3, warp: 0.0 }
+    }
+}
+
+/// Apa yang dipegang tangan pemain di layar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Held {
+    Torch,
+    Blade,
+    Baton,
+    Hammer,
+    Pistol,
+    Rifle,
+    Cannon,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HandState {
+    pub held: Held,
+    /// 0 = diam; 0..1 = progres animasi menyerang
+    pub swing: f32,
+    /// 0..1 kilat moncong senjata
+    pub flash: f32,
+}
+
+impl HandState {
+    pub fn idle() -> HandState {
+        HandState { held: Held::Torch, swing: 0.0, flash: 0.0 }
+    }
 }
 
 const CHUNK: usize = 6;
@@ -438,7 +489,7 @@ fn build_interior(map: &Map, atm: &Atmosphere, b: &mut Builder) {
                 4 => {
                     // jendela antariksa
                     b.boxf([cx, 0.3, cz], [0.5, 0.3, 0.5], mat(atm.walls[0], T_METAL), faces);
-                    b.boxf([cx, 1.15, cz], [0.5, 0.55, 0.5], mat([150, 170, 220], T_STARS), faces);
+                    b.boxf([cx, 1.15, cz], [0.5, 0.55, 0.5], Mat { col: [0, 0, 0], tex: T_VIEW, emissive: true, outline: false }, faces);
                     b.boxf([cx, 1.9, cz], [0.5, 0.2, 0.5], mat(atm.walls[0], T_METAL), faces);
                     for y in [0.6f32, 1.7] {
                         b.boxf([cx, y, cz], [0.53, 0.04, 0.53], mat([150, 90, 50], T_METAL), faces | 1);
@@ -688,11 +739,24 @@ pub struct Renderer {
     /// kanvas kedua untuk adegan di panel dapur / toko
     side: Canvas,
     side_texture: Option<Texture2D>,
+    /// pemandangan di luar jendela pesawat (diatur oleh game tiap frame)
+    pub space: SpaceView,
+    /// tangan / senjata yang sedang dipegang dan animasi serangannya
+    pub hand: HandState,
 }
 
 impl Renderer {
     pub fn new() -> Renderer {
-        Renderer { canvas: Canvas::new(16, 16), scene: None, texture: None, image: Image { bytes: Vec::new(), width: 0, height: 0 }, side: Canvas::new(16, 16), side_texture: None }
+        Renderer {
+            canvas: Canvas::new(16, 16),
+            scene: None,
+            texture: None,
+            image: Image { bytes: Vec::new(), width: 0, height: 0 },
+            side: Canvas::new(16, 16),
+            side_texture: None,
+            space: SpaceView::empty(),
+            hand: HandState::idle(),
+        }
     }
 
     /// Gambar adegan 3D satu stasiun (kompor, meja lab, kios) di dalam kotak `r` pada layar.
@@ -751,6 +815,8 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_world(&mut self, map: &Map, cam: &Camera, atm: &Atmosphere, sprites: &[SpriteDraw], torch: bool, range: f32, time: f32, hand: bool) {
         let outdoor = atm.theme != 0;
+        let space = self.space;
+        let hand_state = self.hand;
         let key = map_key(map, atm.theme);
         if self.scene.as_ref().map_or(true, |s| s.key != key) {
             self.scene = Some(build_scene(map, atm));
@@ -763,6 +829,9 @@ impl Renderer {
         let max_dist = if outdoor { MAX_DIST } else { 30.0 };
         let density = if outdoor { atm.fog_density } else { atm.fog_density * 0.6 };
         c.begin(atm.fog, density, max_dist, torch, range);
+        // pandangan vertikal: horizon digeser (shear) sesuai kemiringan kamera
+        let shift = (cam.pitch * c.focal).clamp(-0.45 * c.h as f32, 0.45 * c.h as f32);
+        c.horizon = c.h as f32 * 0.5 + shift;
         let lift = if outdoor { scene.ground(cam.pos.x, cam.pos.y) } else { 0.0 };
         let view = View { pos: [cam.pos.x, lift + EYE, cam.pos.y], s: cam.angle.sin(), c: cam.angle.cos() };
         if outdoor {
@@ -808,9 +877,23 @@ impl Renderer {
                 b.tri_world(p, [[0.0; 2]; 3], shadow, None);
             }
             let bob = if s.shape == 4 { (time * 2.4 + phase).sin() * 0.07 } else { 0.0 };
-            b.place([s.pos.x, gy + s.lift + bob, s.pos.y], s.yaw, s.size * 1.3);
-            let blink = s.shape <= 4 && (time * 0.55 + phase).sin() > 0.985;
-            models::build(s.shape, s.color, s.eye, time, phase, blink, &mut b);
+            let pose = s.pose;
+            let fall = s.fall.clamp(0.0, 1.0);
+            // naik-turun tiap langkah; jasad terangkat sedikit agar tidak tenggelam
+            let step_bob = pose.amt * (pose.walk * 2.0).sin().abs() * 0.04;
+            b.place([s.pos.x, gy + s.lift + bob + step_bob + fall * 0.12 * s.size, s.pos.y], s.yaw, s.size * 1.3);
+            // condong saat berlari/menerkam, terdorong mundur saat terkena pukul, oleng saat berjalan, roboh saat mati
+            let sway = (time * 1.3 + phase).sin() * 0.025 * (1.0 - pose.amt);
+            let waddle = pose.walk.sin() * 0.05 * pose.amt;
+            let lean = pose.amt * 0.12 + pose.atk * 0.22 - pose.hurt * 0.3;
+            let side = if (phase * 7.0).sin() > 0.0 { 1.0f32 } else { -1.0 };
+            if fall > 0.0 {
+                b.set_tilt(0.0, side * fall * 1.45);
+            } else {
+                b.set_tilt(lean, sway + waddle);
+            }
+            let blink = s.shape <= 4 && fall <= 0.0 && (time * 0.55 + phase).sin() > 0.985;
+            models::build_pose(s.shape, s.color, s.eye, time, phase, blink, &pose, &mut b);
             for t in &b.tris {
                 view.draw(c, t);
             }
@@ -826,10 +909,15 @@ impl Renderer {
                 }
             }
         }
+        if !outdoor {
+            draw_windows(c, cam, &space, time);
+        }
         c.outline();
         draw_weather(c, atm.theme, time);
         if hand {
-            draw_hand(c, torch, time);
+            // tangan digambar di ruang kamera: horizon kembali ke tengah
+            c.horizon = c.h as f32 * 0.5;
+            draw_hand(c, torch, time, &hand_state);
         }
         c.grade();
     }
@@ -884,27 +972,263 @@ fn wall_side(map: &Map, p: V2) -> (f32, f32, f32) {
     (PI, 0.0, 0.0)
 }
 
-/// Senter multifungsi di tangan (ruang kamera).
-fn draw_hand(c: &mut Canvas, torch: bool, time: f32) {
+// ======================= JENDELA: PEMANDANGAN LUAR =======================
+
+/// Isi piksel panel jendela (mark = 2) dengan pemandangan luar angkasa menurut arah pandang.
+fn draw_windows(c: &mut Canvas, cam: &Camera, sv: &SpaceView, time: f32) {
+    let (w, h) = (c.w, c.h);
+    let cx = w as f32 * 0.5;
+    let focal = c.focal;
+    let hz = c.horizon;
+    let mut az: Vec<f32> = Vec::with_capacity(w);
+    for x in 0..w {
+        az.push(cam.angle + ((x as f32 + 0.5 - cx) / focal).atan());
+    }
+    for y in 0..h {
+        let e = (hz - (y as f32 + 0.5)) / focal;
+        for x in 0..w {
+            let i = y * w + x;
+            if c.mark[i] != 2 {
+                continue;
+            }
+            let col = space_pixel(az[x], e, sv, time);
+            let o = i * 4;
+            c.rgba[o] = col[0];
+            c.rgba[o + 1] = col[1];
+            c.rgba[o + 2] = col[2];
+        }
+    }
+}
+
+/// Warna satu arah pandang di luar pesawat: bintang, nebula, matahari, dan planet.
+fn space_pixel(a: f32, e: f32, sv: &SpaceView, time: f32) -> [u8; 3] {
+    let neb = vnoise(a * 2.2 + 11.0, e * 2.2 + 3.0) * 0.6 + vnoise(a * 5.0 + 2.0, e * 5.0 + 7.0) * 0.4;
+    let mut r = 3.0 + neb * 16.0;
+    let mut g = 4.0 + neb * 9.0;
+    let mut bl = 12.0 + neb * 32.0;
+    // bintang (1 piksel, berkelip)
+    let ia = (a / 0.0032).floor() as i32;
+    let ie = (e / 0.0032).floor() as i32;
+    let hs = hash2(ia, ie);
+    if hs > 0.9965 {
+        let tw = 0.7 + 0.3 * (time * 3.0 + hs * 400.0).sin();
+        let br = (150.0 + (hs - 0.9965) * 30000.0).min(255.0) * tw * (1.0 - sv.warp * 0.5);
+        r += br;
+        g += br;
+        bl += br * 1.05;
+    }
+    // garis kecepatan saat pesawat melompat
+    if sv.warp > 0.0 {
+        let row = (e / 0.006).floor() as i32;
+        let rr = hash2(row, 91);
+        if rr > 0.7 {
+            let speed = 0.5 + rr * 2.5;
+            let ph = fr(a * 2.2 - time * speed * sv.warp + rr * 9.0);
+            if ph < 0.12 {
+                let k = (1.0 - ph / 0.12) * sv.warp;
+                r += 170.0 * k;
+                g += 200.0 * k;
+                bl += 255.0 * k;
+            }
+        }
+    }
+    // matahari kecil di sisi utara
+    let da = wrap_pi(a + 1.9);
+    let de = e - 0.15;
+    let sd = (da * da + de * de).sqrt();
+    if sd < 0.05 {
+        r = 255.0;
+        g = 244.0;
+        bl = 214.0;
+    } else {
+        let gl = (0.03 / (sd + 0.02)).powi(2) * 0.3;
+        r += 255.0 * gl;
+        g += 230.0 * gl;
+        bl += 180.0 * gl;
+    }
+    // planet (di timur, terlihat dari kokpit)
+    if sv.planet {
+        let rad = sv.radius.max(0.02);
+        let dx = wrap_pi(a + 0.18);
+        let dy = e + 0.08;
+        let d = (dx * dx + dy * dy).sqrt() / rad;
+        let glow = [sv.glow[0] as f32, sv.glow[1] as f32, sv.glow[2] as f32];
+        if d < 1.0 {
+            let nx = dx / rad;
+            let ny = dy / rad;
+            let nz = (1.0 - d * d).max(0.0).sqrt();
+            let lam = (nx * -0.55 + ny * 0.45 + nz * 0.70).clamp(0.0, 1.0);
+            let patch = vnoise(nx * 3.2 + sv.theme as f32 * 9.0, ny * 3.2 + 4.0);
+            let mut base = [sv.col[0] as f32, sv.col[1] as f32, sv.col[2] as f32];
+            let mut tex = 0.65 + 0.7 * patch;
+            if sv.theme >= 4 {
+                // planet berpita (Titan, Neptunus, Uranus)
+                let band = (ny * 9.0 + vnoise(nx * 2.0, ny * 2.0) * 2.5).sin() * 0.5 + 0.5;
+                for k in 0..3 {
+                    base[k] = base[k] * (0.55 + 0.6 * band) + glow[k] * 0.25 * (1.0 - band);
+                }
+                tex = 0.9 + 0.2 * patch;
+            } else if sv.theme == 3 && patch > 0.72 {
+                tex *= 0.6;
+            }
+            let lit = 0.10 + 0.95 * lam;
+            let rim = (1.0 - nz).powi(2) * 0.6 * lam;
+            r = base[0] * tex * lit + glow[0] * rim;
+            g = base[1] * tex * lit + glow[1] * rim;
+            bl = base[2] * tex * lit + glow[2] * rim;
+        } else if d < 1.14 {
+            let hh = (1.14 - d) / 0.14;
+            let k = hh * hh * 0.55;
+            r += glow[0] * k;
+            g += glow[1] * k;
+            bl += glow[2] * k;
+        }
+    }
+    [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, bl.clamp(0.0, 255.0) as u8]
+}
+
+// ======================= TANGAN / SENJATA =======================
+
+/// Putar titik lokal (pitch pada sumbu x, lalu roll pada sumbu z) dan geser ke posisi genggaman.
+fn hand_place(p: P3, o: P3, pitch: f32, roll: f32) -> P3 {
+    let (sp, cp) = pitch.sin_cos();
+    let y1 = p[1] * cp + p[2] * sp;
+    let z1 = -p[1] * sp + p[2] * cp;
+    let (sr, cr) = roll.sin_cos();
+    let x2 = p[0] * cr - y1 * sr;
+    let y2 = p[0] * sr + y1 * cr;
+    [o[0] + x2, o[1] + y2, o[2] + z1]
+}
+
+/// Tangan pemain di ruang kamera: senter atau senjata terpilih, lengkap dengan animasi menyerang.
+fn draw_hand(c: &mut Canvas, torch: bool, time: f32, hs: &HandState) {
     c.clear_depth();
     let mut b = Builder::new(0.62, 0.55);
     let body = models::mat([188, 126, 38], T_METAL);
     let dark = models::mat([48, 50, 56], T_METAL);
+    let steel = models::mat([156, 162, 170], T_METAL);
+    let wood = models::mat([112, 78, 48], T_WOOD);
     let glove = models::mat([74, 66, 52], T_SKIN);
+    let sleeve = models::mat([150, 96, 36], T_SKIN);
     let bob = (time * 1.7).sin() * 0.004;
-    // koordinat: x kanan, y atas, z depan
-    let (x, y) = (0.30 + bob, -0.225 + bob);
-    // jauhkan sedikit dari mata agar tidak menutupi layar
+    // kurva ayunan: aba-aba, tebasan cepat, lalu pemulihan
+    let s = hs.swing.clamp(0.0, 1.0);
+    let wnd = (s / 0.28).min(1.0);
+    let strike = ((s - 0.28) / 0.22).clamp(0.0, 1.0);
+    let rec = ((s - 0.5) / 0.5).clamp(0.0, 1.0);
+    let hit = strike * (1.0 - rec);
+    let raise = wnd * (1.0 - strike);
+    let active = s > 0.0;
     let push = 0.17;
-    b.bx([x, y, 0.56], [0.05, 0.048, 0.13], body);
-    b.bx([x, y + 0.06, 0.54], [0.032, 0.014, 0.09], dark);
-    b.tube([x, y, 0.69], [x - 0.008, y + 0.004, 0.76], 0.042, 0.055, 8, dark, false);
-    let lens = if torch { glow([255, 244, 200]) } else { dark };
-    b.tube([x - 0.008, y + 0.004, 0.752], [x - 0.008, y + 0.004, 0.757], 0.044, 0.044, 8, lens, true);
-    b.bx([x - 0.053, y + 0.008, 0.52], [0.004, 0.016, 0.05], glow([80, 230, 220]));
-    b.tube([x + 0.01, y - 0.05, 0.5], [x + 0.03, y - 0.15, 0.47], 0.038, 0.042, 6, dark, true);
-    b.ell([x + 0.022, y - 0.09, 0.49], [0.062, 0.055, 0.06], glove);
-    b.tube([x + 0.04, y - 0.11, 0.46], [x + 0.2, y - 0.25, 0.3], 0.055, 0.085, 7, models::mat([150, 96, 36], T_SKIN), false);
+
+    match hs.held {
+        Held::Torch => {
+            // koordinat: x kanan, y atas, z depan
+            let (x, y) = (0.30 + bob, -0.225 + bob);
+            b.bx([x, y, 0.56], [0.05, 0.048, 0.13], body);
+            b.bx([x, y + 0.06, 0.54], [0.032, 0.014, 0.09], dark);
+            b.tube([x, y, 0.69], [x - 0.008, y + 0.004, 0.76], 0.042, 0.055, 8, dark, false);
+            let lens = if torch { glow([255, 244, 200]) } else { dark };
+            b.tube([x - 0.008, y + 0.004, 0.752], [x - 0.008, y + 0.004, 0.757], 0.044, 0.044, 8, lens, true);
+            b.bx([x - 0.053, y + 0.008, 0.52], [0.004, 0.016, 0.05], glow([80, 230, 220]));
+            b.tube([x + 0.01, y - 0.05, 0.5], [x + 0.03, y - 0.15, 0.47], 0.038, 0.042, 6, dark, true);
+            b.ell([x + 0.022, y - 0.09, 0.49], [0.062, 0.055, 0.06], glove);
+            b.tube([x + 0.04, y - 0.11, 0.46], [x + 0.2, y - 0.25, 0.3], 0.055, 0.085, 7, sleeve, false);
+            if active {
+                // tinju tangan kiri: terlihat jelas saat memukul tanpa senjata
+                let fx = -0.36 + 0.30 * hit - 0.05 * raise;
+                let fy = -0.34 + 0.20 * hit - 0.03 * raise;
+                let fz = 0.36 + 0.50 * hit - 0.08 * raise;
+                b.ell([fx, fy, fz], [0.078, 0.07, 0.085], glove);
+                for k in 0..3 {
+                    b.ell([fx - 0.04 + k as f32 * 0.04, fy + 0.03, fz + 0.07], [0.022, 0.025, 0.025], glove);
+                }
+                b.tube([fx - 0.16, fy - 0.2, fz - 0.34], [fx, fy, fz], 0.075, 0.06, 7, sleeve, false);
+                if hit > 0.6 {
+                    // kilatan benturan
+                    b.ell([fx + 0.02, fy + 0.04, fz + 0.14], [0.07, 0.07, 0.03], glow([255, 235, 170]));
+                }
+            }
+        }
+        Held::Blade | Held::Baton | Held::Hammer => {
+            // genggaman, ujung senjata menghadap atas-depan
+            let o = [0.30 - 0.50 * hit + 0.05 * raise + bob, -0.22 + 0.16 * raise - 0.10 * hit + bob, 0.50 + 0.22 * hit - 0.05 * raise];
+            let pitch = -0.35 + 0.9 * raise - 1.5 * hit;
+            let roll = -0.15 * raise + 0.8 * hit;
+            let pt = |p: P3| hand_place(p, o, pitch, roll);
+            match hs.held {
+                Held::Blade => {
+                    b.tube(pt([0.0, -0.09, 0.0]), pt([0.0, 0.06, 0.0]), 0.032, 0.032, 6, dark, true);
+                    b.tube(pt([-0.075, 0.065, 0.0]), pt([0.075, 0.065, 0.0]), 0.02, 0.02, 4, steel, true);
+                    b.tube(pt([0.0, 0.07, 0.0]), pt([0.0, 0.50, 0.0]), 0.034, 0.012, 4, glow([110, 230, 255]), false);
+                    b.tube(pt([0.0, 0.07, 0.0]), pt([0.0, 0.46, 0.0]), 0.014, 0.006, 4, glow([230, 255, 255]), false);
+                }
+                Held::Baton => {
+                    b.tube(pt([0.0, -0.10, 0.0]), pt([0.0, 0.12, 0.0]), 0.036, 0.036, 6, dark, true);
+                    b.tube(pt([0.0, 0.12, 0.0]), pt([0.0, 0.46, 0.0]), 0.03, 0.028, 6, steel, true);
+                    b.tube(pt([0.0, 0.46, 0.0]), pt([0.0, 0.53, 0.0]), 0.038, 0.034, 6, glow([255, 226, 90]), true);
+                    b.ell(pt([0.0, 0.55, 0.0]), [0.05, 0.05, 0.05], glow([255, 244, 170]));
+                }
+                _ => {
+                    b.tube(pt([0.0, -0.14, 0.0]), pt([0.0, 0.52, 0.0]), 0.034, 0.03, 6, wood, true);
+                    b.tube(pt([-0.15, 0.52, 0.0]), pt([0.15, 0.52, 0.0]), 0.08, 0.08, 6, steel, true);
+                    b.ell(pt([-0.17, 0.52, 0.0]), [0.04, 0.07, 0.07], glow([255, 150, 50]));
+                    b.ell(pt([0.17, 0.52, 0.0]), [0.04, 0.07, 0.07], glow([255, 150, 50]));
+                }
+            }
+            b.ell(pt([0.0, 0.0, 0.0]), [0.062, 0.058, 0.062], glove);
+            b.tube([o[0] + 0.14, o[1] - 0.14, o[2] - 0.22], [o[0] + 0.01, o[1] - 0.04, o[2] - 0.03], 0.085, 0.055, 7, sleeve, false);
+            if hit > 0.55 {
+                let tip = pt([0.0, 0.6, 0.0]);
+                b.ell([tip[0], tip[1], tip[2] + 0.08], [0.09, 0.09, 0.04], glow([255, 240, 190]));
+            }
+        }
+        Held::Pistol | Held::Rifle | Held::Cannon => {
+            // senjata menunjuk lurus ke depan; menyentak ke belakang saat menembak
+            let kick = if s > 0.0 && s < 0.4 { (s / 0.4 * std::f32::consts::PI).sin() } else { 0.0 };
+            let o = [0.27 + bob, -0.235 + bob + 0.02 * kick, 0.50 - 0.09 * kick];
+            let pitch = 0.16 * kick;
+            let pt = |p: P3| hand_place(p, o, pitch, 0.0);
+            let muzzle_z: f32;
+            match hs.held {
+                Held::Pistol => {
+                    b.tube(pt([0.0, 0.0, -0.03]), pt([0.0, 0.0, 0.30]), 0.042, 0.036, 4, dark, true);
+                    b.tube(pt([0.0, 0.0, 0.0]), pt([0.0, -0.14, -0.03]), 0.034, 0.03, 4, dark, true);
+                    b.tube(pt([0.0, 0.046, 0.06]), pt([0.0, 0.046, 0.22]), 0.012, 0.012, 4, glow([90, 255, 200]), false);
+                    b.ell(pt([0.0, 0.0, 0.31]), [0.03, 0.03, 0.02], glow([90, 255, 200]));
+                    muzzle_z = 0.34;
+                }
+                Held::Rifle => {
+                    b.tube(pt([0.0, 0.0, -0.18]), pt([0.0, 0.0, 0.58]), 0.048, 0.04, 4, steel, true);
+                    b.tube(pt([0.0, -0.02, -0.18]), pt([0.0, -0.06, -0.40]), 0.036, 0.04, 4, dark, true);
+                    b.tube(pt([0.0, 0.0, 0.02]), pt([0.0, -0.15, -0.02]), 0.034, 0.03, 4, dark, true);
+                    b.tube(pt([0.0, -0.03, 0.2]), pt([0.0, -0.13, 0.18]), 0.03, 0.03, 4, glow([90, 200, 255]), true);
+                    for z in [0.25f32, 0.38, 0.5] {
+                        b.tube(pt([0.0, 0.0, z]), pt([0.0, 0.0, z + 0.025]), 0.058, 0.058, 6, glow([90, 255, 200]), true);
+                    }
+                    muzzle_z = 0.62;
+                }
+                _ => {
+                    for sx in [-0.04f32, 0.04] {
+                        b.tube(pt([sx, 0.0, -0.05]), pt([sx, 0.0, 0.50]), 0.062, 0.056, 6, dark, true);
+                        b.tube(pt([sx, 0.0, 0.46]), pt([sx, 0.0, 0.52]), 0.07, 0.07, 6, steel, true);
+                    }
+                    b.tube(pt([0.0, -0.01, 0.12]), pt([0.0, -0.01, 0.2]), 0.1, 0.1, 6, steel, true);
+                    b.tube(pt([0.0, 0.0, 0.0]), pt([0.0, -0.15, -0.03]), 0.036, 0.032, 4, dark, true);
+                    b.tube(pt([0.0, 0.06, 0.1]), pt([0.0, 0.06, 0.4]), 0.014, 0.014, 4, glow([255, 150, 60]), false);
+                    muzzle_z = 0.56;
+                }
+            }
+            b.ell(pt([0.0, -0.02, 0.0]), [0.06, 0.06, 0.06], glove);
+            b.tube([o[0] + 0.15, o[1] - 0.14, o[2] - 0.22], [o[0] + 0.01, o[1] - 0.06, o[2] - 0.04], 0.085, 0.055, 7, sleeve, false);
+            if hs.flash > 0.0 {
+                let m = pt([0.0, 0.0, muzzle_z]);
+                let f = hs.flash.clamp(0.0, 1.0);
+                b.ell([m[0], m[1], m[2] + 0.05], [0.05 + 0.07 * f, 0.05 + 0.07 * f, 0.05], glow([255, 244, 170]));
+                b.ell([m[0], m[1], m[2] + 0.03], [0.1 + 0.08 * f, 0.1 + 0.08 * f, 0.03], glow([255, 170, 60]));
+            }
+        }
+    }
     for t in &b.tris {
         let v = [0, 1, 2].map(|i| CV { x: t.p[i][0], y: t.p[i][1], z: t.p[i][2] + push, u: t.uv[i][0], v: t.uv[i][1], l: t.l[i] });
         c.triangle(&v, &t.mat);
@@ -923,7 +1247,7 @@ mod tests {
         for (map, atm) in maps {
             let mut r = Renderer::new();
             r.canvas = Canvas::new(160, 90);
-            let cam = Camera { pos: map.spawn, angle: 0.3 };
+            let cam = Camera { pos: map.spawn, angle: 0.3, pitch: 0.1 };
             r.draw_world(&map, &cam, &atm, &[], true, 8.0, 1.0, true);
             assert!(r.canvas.depth.iter().any(|d| *d > 0.0));
         }

@@ -43,6 +43,7 @@ pub fn update(a: &mut Alien, dt: f32, targets: &[Target], map: &Map, rng: &mut R
     if a.state == AiState::Dead {
         return;
     }
+    a.hurt = (a.hurt - dt).max(0.0);
     let sp = a.species();
     a.provoked = (a.provoked - dt).max(0.0);
     a.attack_cd = (a.attack_cd - dt).max(0.0);

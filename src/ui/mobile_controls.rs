@@ -1,5 +1,5 @@
 //! Kontrol layar sentuh: joystick kiri, area lihat kanan, tombol aksi. Keyboard/mouse untuk uji desktop.
-use super::{c_accent, text_c, u};
+use super::{c_accent, frame_touches, text_c, u, Ph};
 use crate::common::V2;
 use macroquad::prelude::*;
 
@@ -9,6 +9,10 @@ pub struct ControlState {
     pub mv: V2,
     /// perubahan sudut kamera (radian)
     pub look: f32,
+    /// perubahan pandangan vertikal (+ = jari bergeser ke bawah)
+    pub look_y: f32,
+    /// tombol ATK sedang ditahan (serangan berulang)
+    pub attack_held: bool,
     pub interact: bool,
     pub attack: bool,
     pub sprint: bool,
@@ -115,6 +119,7 @@ pub struct Controls {
     look_id: Option<u64>,
     look_last: Vec2,
     sprint_id: Option<u64>,
+    attack_id: Option<u64>,
     mouse_last: Option<Vec2>,
     pub touch_mode: bool,
 }
@@ -128,6 +133,7 @@ impl Controls {
             look_id: None,
             look_last: Vec2::ZERO,
             sprint_id: None,
+            attack_id: None,
             mouse_last: None,
             touch_mode: cfg!(target_os = "android") || cfg!(target_os = "ios"),
         }
@@ -138,6 +144,7 @@ impl Controls {
         self.joy_vec = Vec2::ZERO;
         self.look_id = None;
         self.sprint_id = None;
+        self.attack_id = None;
         self.mouse_last = None;
     }
 
@@ -154,49 +161,58 @@ impl Controls {
         }
     }
 
-    pub fn update(&mut self, sens: f32, scale: f32, dt: f32) -> ControlState {
+    /// `sens` = sensitivitas horizontal, `sens_y` = vertikal (sudah memuat tanda invert).
+    /// `blocked` = area HUD (hotbar dll.) yang ditangani sendiri: sentuhan di sana tidak menggerakkan joystick/kamera.
+    pub fn update(&mut self, sens: f32, sens_y: f32, scale: f32, dt: f32, blocked: &[Rect]) -> ControlState {
         let mut cs = ControlState::default();
         let lay = layout(scale);
-        let ts = touches();
-        if !ts.is_empty() {
+        let evs = frame_touches();
+        if !evs.is_empty() {
             self.touch_mode = true;
         }
         let sw = screen_width();
         let joy_r = 60.0 * u() * scale;
-        for t in &ts {
-            match t.phase {
-                TouchPhase::Started => {
-                    if let Some(b) = hit(&lay, t.position) {
+        for t in &evs {
+            match t.ph {
+                Ph::Down => {
+                    if blocked.iter().any(|r| r.contains(t.pos)) {
+                        continue;
+                    }
+                    if let Some(b) = hit(&lay, t.pos) {
                         if b == B::Sprint {
                             self.sprint_id = Some(t.id);
                         } else {
+                            if b == B::Attack {
+                                self.attack_id = Some(t.id);
+                            }
                             Self::apply_button(&mut cs, b);
                         }
-                    } else if t.position.x < sw * 0.4 {
+                    } else if t.pos.x < sw * 0.4 {
                         if self.joy_id.is_none() {
                             self.joy_id = Some(t.id);
-                            self.joy_origin = t.position;
+                            self.joy_origin = t.pos;
                             self.joy_vec = Vec2::ZERO;
                         }
                     } else if self.look_id.is_none() {
                         self.look_id = Some(t.id);
-                        self.look_last = t.position;
+                        self.look_last = t.pos;
                     }
                 }
-                TouchPhase::Moved | TouchPhase::Stationary => {
+                Ph::Move => {
                     if Some(t.id) == self.joy_id {
-                        let mut v = (t.position - self.joy_origin) / joy_r;
+                        let mut v = (t.pos - self.joy_origin) / joy_r;
                         if v.length() > 1.0 {
                             v = v.normalize();
                         }
                         self.joy_vec = v;
                     } else if Some(t.id) == self.look_id {
-                        let d = t.position - self.look_last;
-                        self.look_last = t.position;
+                        let d = t.pos - self.look_last;
+                        self.look_last = t.pos;
                         cs.look += d.x / u() * 0.0045 * sens;
+                        cs.look_y += d.y / u() * 0.0045 * sens_y;
                     }
                 }
-                TouchPhase::Ended | TouchPhase::Cancelled => {
+                Ph::Up => {
                     if Some(t.id) == self.joy_id {
                         self.joy_id = None;
                         self.joy_vec = Vec2::ZERO;
@@ -207,9 +223,13 @@ impl Controls {
                     if Some(t.id) == self.sprint_id {
                         self.sprint_id = None;
                     }
+                    if Some(t.id) == self.attack_id {
+                        self.attack_id = None;
+                    }
                 }
             }
         }
+        cs.attack_held = self.attack_id.is_some();
         let mut mv = V2::new(0.0, 0.0);
         if self.joy_vec.length() > 0.15 {
             mv = V2::new(self.joy_vec.x, -self.joy_vec.y);
@@ -240,6 +260,7 @@ impl Controls {
         }
         cs.interact |= is_key_pressed(KeyCode::E);
         cs.attack |= is_key_pressed(KeyCode::Space);
+        cs.attack_held |= is_key_down(KeyCode::Space);
         cs.flashlight |= is_key_pressed(KeyCode::F);
         cs.inventory |= is_key_pressed(KeyCode::I);
         cs.scanner |= is_key_pressed(KeyCode::Tab);
@@ -248,7 +269,7 @@ impl Controls {
         cs.mv = mv;
 
         // mouse (desktop)
-        if ts.is_empty() {
+        if evs.is_empty() {
             let (mx, my) = mouse_position();
             let mp = vec2(mx, my);
             if is_mouse_button_pressed(MouseButton::Left) {
@@ -261,6 +282,7 @@ impl Controls {
             } else if is_mouse_button_down(MouseButton::Left) {
                 if let Some(l) = self.mouse_last {
                     cs.look += (mp.x - l.x) * 0.004 * sens;
+                    cs.look_y += (mp.y - l.y) * 0.004 * sens_y;
                     self.mouse_last = Some(mp);
                 }
             } else {

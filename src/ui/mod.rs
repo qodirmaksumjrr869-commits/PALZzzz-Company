@@ -1,4 +1,5 @@
 //! UI immediate-mode bertema terminal industri oranye. Semua ukuran relatif terhadap tinggi layar.
+pub mod hotbar;
 pub mod hud;
 pub mod icons;
 pub mod inventory_ui;
@@ -11,6 +12,8 @@ pub mod ship_ui;
 
 use crate::world::Cmd;
 use macroquad::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// Satuan UI: layar setinggi 360 unit.
 pub fn u() -> f32 {
@@ -30,12 +33,85 @@ pub fn c_warn() -> Color {
     Color::new(1.0, 0.45, 0.35, 1.0)
 }
 
+/// Fase sentuhan yang sudah dibersihkan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ph {
+    Down,
+    Move,
+    Up,
+}
+
+/// Satu kejadian sentuhan pada frame ini.
+#[derive(Clone, Copy, Debug)]
+pub struct TouchEv {
+    pub id: u64,
+    pub pos: Vec2,
+    pub ph: Ph,
+}
+
+thread_local! {
+    static KNOWN: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    static FRAME: RefCell<Vec<TouchEv>> = RefCell::new(Vec::new());
+}
+
+/// Baca sentuhan mentah dan bersihkan. WAJIB dipanggil tepat sekali per frame (awal `Game::frame`).
+///
+/// Perbaikan bug "kadang tidak menerima sentuhan": pada frame lambat (renderer perangkat lunak),
+/// ketukan singkat bisa mulai dan berakhir dalam SATU frame sehingga fase `Started` hilang dan
+/// ketukan tidak terdeteksi. Di sini ketukan seperti itu dijadikan pasangan Down+Up, sentuhan yang
+/// awalnya terlewat dijadikan Down, dan sentuhan yang lenyap tanpa `Ended` dijadikan Up
+/// (agar joystick/kamera tidak macet).
+pub fn input_begin() {
+    let raw = touches();
+    let mut out: Vec<TouchEv> = Vec::new();
+    KNOWN.with(|k| {
+        let mut known = k.borrow_mut();
+        let mut seen: HashSet<u64> = HashSet::new();
+        for t in &raw {
+            seen.insert(t.id);
+            match t.phase {
+                TouchPhase::Started => {
+                    known.insert(t.id);
+                    out.push(TouchEv { id: t.id, pos: t.position, ph: Ph::Down });
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    if !known.contains(&t.id) {
+                        out.push(TouchEv { id: t.id, pos: t.position, ph: Ph::Down });
+                    }
+                    known.remove(&t.id);
+                    out.push(TouchEv { id: t.id, pos: t.position, ph: Ph::Up });
+                }
+                _ => {
+                    if known.contains(&t.id) {
+                        out.push(TouchEv { id: t.id, pos: t.position, ph: Ph::Move });
+                    } else {
+                        known.insert(t.id);
+                        out.push(TouchEv { id: t.id, pos: t.position, ph: Ph::Down });
+                    }
+                }
+            }
+        }
+        let lost: Vec<u64> = known.iter().filter(|id| !seen.contains(*id)).copied().collect();
+        for id in lost {
+            known.remove(&id);
+            out.push(TouchEv { id, pos: Vec2::ZERO, ph: Ph::Up });
+        }
+    });
+    FRAME.with(|f| {
+        *f.borrow_mut() = out;
+    });
+}
+
+/// Kejadian sentuhan frame ini (hasil `input_begin`).
+pub fn frame_touches() -> Vec<TouchEv> {
+    FRAME.with(|f| f.borrow().clone())
+}
+
 /// Satu ketukan (sentuh/klik) pada frame ini.
 pub fn tap() -> Option<Vec2> {
-    for t in touches() {
-        if t.phase == TouchPhase::Started {
-            return Some(t.position);
-        }
+    let t: Option<Vec2> = FRAME.with(|f| f.borrow().iter().find(|e| e.ph == Ph::Down).map(|e| e.pos));
+    if t.is_some() {
+        return t;
     }
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = mouse_position();

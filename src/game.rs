@@ -1,12 +1,14 @@
 //! Perekat: menu -> permainan, kontrol, render, panel, jaringan, audio.
-use crate::aliens::AiState;
-use crate::common::{seed_now, V2};
-use crate::economy::inventory::{Category, ItemKind};
+use crate::aliens::{combat, AiState};
+use crate::common::{angle_diff, seed_now, V2};
+use crate::economy::inventory::{fist, Category, ItemKind, WeaponDef};
+use crate::engine::collision::line_clear;
 use crate::engine::audio::{Audio, Sfx};
 use crate::engine::camera::Camera;
 use crate::engine::particles::Particles;
 use crate::engine::models;
-use crate::engine::renderer::{Renderer, SpriteDraw};
+use crate::engine::models::Pose;
+use crate::engine::renderer::{HandState, Held, Renderer, SpaceView, SpriteDraw};
 use crate::multiplayer::client::{Client, Conn};
 use crate::multiplayer::lan::LanScanner;
 use crate::multiplayer::network::local_ip;
@@ -16,7 +18,9 @@ use crate::planets::{self, Location, Map, PlanetId};
 use crate::player::equipment::effects;
 use crate::player::interaction::{self, Target};
 use crate::player::movement;
+use crate::player::WEAPON_SLOTS;
 use crate::save::save_manager;
+use crate::ui::hotbar::HotbarUi;
 use crate::ui::hud::{self, HudInfo};
 use crate::ui::main_menu::{self, MenuAction, MenuScene, MenuState};
 use crate::ui::mobile_controls::{ControlState, Controls};
@@ -61,6 +65,19 @@ pub struct Game {
     growl_timer: f32,
     warn_timer: f32,
     renderer: Renderer,
+    hotbar: HotbarUi,
+    /// kemiringan pandang vertikal (tan; + = menengadah), hanya lokal
+    pitch: f32,
+    aim_lock: Option<u32>,
+    aim_t: f32,
+    swing_t: f32,
+    swing_dur: f32,
+    flash_t: f32,
+    hit_marker: f32,
+    tracer: f32,
+    spread: f32,
+    /// (id pemain, posisi terakhir, sisa waktu dianggap bergerak) untuk animasi pemain lain
+    prev_pos: Vec<(u32, V2, f32)>,
 }
 
 /// Model untuk barang yang tergeletak.
@@ -108,6 +125,17 @@ impl Game {
             growl_timer: 0.0,
             warn_timer: 0.0,
             renderer: Renderer::new(),
+            hotbar: HotbarUi::new(),
+            pitch: 0.0,
+            aim_lock: None,
+            aim_t: 0.0,
+            swing_t: 0.0,
+            swing_dur: 0.4,
+            flash_t: 0.0,
+            hit_marker: 0.0,
+            tracer: 0.0,
+            spread: 0.0,
+            prev_pos: Vec::new(),
         };
         g.refresh_slots();
         g
@@ -128,8 +156,18 @@ impl Game {
 
     pub fn frame(&mut self, dt: f32) {
         self.time += dt;
+        // sentuhan dibersihkan sekali per frame (ketukan singkat tidak boleh hilang)
+        ui::input_begin();
         let tap = ui::tap();
         self.network(dt);
+        // game ini landscape: bila layar sempat portrait, minta putar perangkat
+        if screen_height() > screen_width() {
+            clear_background(BLACK);
+            let k = (screen_width() / 360.0).max(0.5);
+            ui::text_c("Putar perangkat ke LANDSCAPE", screen_width() * 0.5, screen_height() * 0.46, 17.0 * k, WHITE);
+            ui::text_c("(mendatar) untuk bermain", screen_width() * 0.5, screen_height() * 0.52, 14.0 * k, ui::c_dim());
+            return;
+        }
         if self.in_game {
             self.game_frame(dt, tap);
         } else {
@@ -228,6 +266,14 @@ impl Game {
         self.map = self.world.location_map();
         self.map_loc = self.world.location;
         self.controls.release();
+        self.pitch = 0.0;
+        self.aim_lock = None;
+        self.aim_t = 0.0;
+        self.swing_t = 0.0;
+        self.flash_t = 0.0;
+        self.hit_marker = 0.0;
+        self.tracer = 0.0;
+        self.prev_pos.clear();
     }
 
     fn start_game(&mut self, world: World, id: u32, role: Role) {
@@ -434,8 +480,10 @@ impl Game {
         let alive = self.world.players[pi].alive;
         let overlay = self.panel.panel != Panel::None || self.paused;
 
+        let blocked = if overlay { Vec::new() } else { self.hotbar.blocked() };
+        let sens_y = self.settings.sens_y * if self.settings.invert_y { -1.0 } else { 1.0 };
         let cs: ControlState = if !overlay {
-            self.controls.update(self.settings.sensitivity, self.settings.control_scale, dt)
+            self.controls.update(self.settings.sensitivity, sens_y, self.settings.control_scale, dt, &blocked)
         } else {
             self.controls.release();
             ControlState::default()
@@ -462,9 +510,14 @@ impl Game {
                 self.world.players[pi].flashlight = on;
                 self.audio.sfx(Sfx::Blip, &self.settings);
             }
-            if cs.attack {
-                self.cmd(Cmd::Attack);
+            // pandangan vertikal
+            self.pitch = (self.pitch - cs.look_y).clamp(-0.5, 0.5);
+            self.hotbar_keys(pi);
+            let want_attack = cs.attack || (cs.attack_held && self.world.players[pi].atk_cd <= 0.0 && self.swing_t <= 0.0);
+            if want_attack {
+                self.do_attack(pi, fx.stun);
             }
+            self.aim_follow(pi, dt, cs.look);
             let pos = self.world.players[pi].pos;
             target = interaction::find(&self.map, &self.world.ground, pos);
             if cs.interact {
@@ -517,9 +570,16 @@ impl Game {
         };
         self.audio.update(amb, &self.settings);
 
+        // animasi serangan & penanda
+        self.swing_t = (self.swing_t - dt).max(0.0);
+        self.flash_t = (self.flash_t - dt).max(0.0);
+        self.hit_marker = (self.hit_marker - dt).max(0.0);
+        self.tracer = (self.tracer - dt).max(0.0);
+        self.spread = (self.spread - dt * 4.0).max(0.0);
+
         // ---------------- gambar
         clear_background(BLACK);
-        self.draw_scene(pi, &fx);
+        self.draw_scene(pi, &fx, dt);
         let wind = match self.world.location {
             Location::Planet(p) => p.def().wind,
             Location::Ship => 0.0,
@@ -531,6 +591,7 @@ impl Game {
         self.particles.update(dt, self.settings.particle_count(), wind);
         self.particles.draw(tint);
 
+        let aim_hit = self.aim_on_alien(pi);
         let prompt = target.map(|t| interaction::prompt(t, &self.world.ground, self.world.location));
         let net = match self.client.as_ref().map(|c| c.status.clone()) {
             Some(Conn::Reconnecting) => Some("Koneksi putus - menyambung ulang...".to_string()),
@@ -549,11 +610,22 @@ impl Game {
                 fx,
                 flash: self.flash,
                 net,
+                pitch: self.pitch,
+                aim_hit,
+                hit_marker: self.hit_marker,
+                tracer: self.tracer,
+                spread: self.spread,
             };
             hud::draw(&info);
         }
         if !overlay {
             self.controls.draw(self.settings.control_scale);
+            if alive {
+                let hcmds = self.hotbar.run(&self.world.players[pi], tap);
+                for c in hcmds {
+                    self.cmd(c);
+                }
+            }
         }
         self.draw_panels(tap);
         if self.paused {
@@ -565,15 +637,228 @@ impl Game {
     fn draw_menu_world(&mut self) {
         let planet = PlanetId::Mars;
         let map = planet.map();
-        let cam = Camera { pos: map.spawn + V2::new(2.0, 0.0), angle: -0.5 + (self.time * 0.07).sin() * 0.6 };
-        let sp = [SpriteDraw { pos: cam.pos + V2::from_angle(-0.25) * 4.2, shape: 1, color: [190, 80, 50], eye: [255, 220, 60], size: 0.85, lift: 0.0, yaw: -0.25 + std::f32::consts::PI }];
+        let cam = Camera { pos: map.spawn + V2::new(2.0, 0.0), angle: -0.5 + (self.time * 0.07).sin() * 0.6, pitch: 0.0 };
+        let sp = [SpriteDraw { pos: cam.pos + V2::from_angle(-0.25) * 4.2, shape: 1, color: [190, 80, 50], eye: [255, 220, 60], size: 0.85, lift: 0.0, yaw: -0.25 + std::f32::consts::PI, pose: Pose::default(), fall: 0.0 }];
         let height = self.settings.render_height();
         self.renderer.render(&map, &cam, &planet.def().atm, &sp, false, 8.0, self.time, height, false);
     }
 
-    fn draw_scene(&mut self, pi: usize, fx: &crate::player::equipment::Effects) {
+    /// Senjata terpilih -> model tangan.
+    fn held_of(kind: Option<ItemKind>) -> Held {
+        match kind {
+            Some(ItemKind::PlasmaBlade) => Held::Blade,
+            Some(ItemKind::ShockBaton) => Held::Baton,
+            Some(ItemKind::PowerHammer) => Held::Hammer,
+            Some(ItemKind::PulsePistol) => Held::Pistol,
+            Some(ItemKind::PlasmaRifle) => Held::Rifle,
+            Some(ItemKind::ScatterCannon) => Held::Cannon,
+            _ => Held::Torch,
+        }
+    }
+
+    /// Senjata yang sedang dipegang pemain `pi` (tangan kosong = tinju).
+    fn weapon_of(&self, pi: usize, stun: bool) -> WeaponDef {
+        let p = &self.world.players[pi];
+        match p.current_weapon() {
+            Some((_, w)) => w,
+            None => {
+                if stun && p.stun_cd <= 0.0 {
+                    WeaponDef { ranged: true, dmg: 25.0, range: 7.0, cone: 0.4, cd: 0.7, stun: 3.5, targets: 1 }
+                } else {
+                    fist()
+                }
+            }
+        }
+    }
+
+    /// Tombol angka 1-0 memilih slot hotbar, Q mengganti senjata (desktop).
+    fn hotbar_keys(&mut self, pi: usize) {
+        let keys = [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9, KeyCode::Key0];
+        for (i, kc) in keys.iter().enumerate() {
+            if is_key_pressed(*kc) {
+                let (sel, item) = {
+                    let p = &self.world.players[pi];
+                    (p.hot_sel, p.hot_item(i))
+                };
+                let use_it = sel == i && matches!(item, Some(ItemKind::MedKit) | Some(ItemKind::OxygenCanister));
+                match (use_it, item) {
+                    (true, Some(k)) => self.cmd(Cmd::Use(k)),
+                    _ => self.cmd(Cmd::SelectHot(i)),
+                }
+            }
+        }
+        if is_key_pressed(KeyCode::Q) {
+            let next = {
+                let p = &self.world.players[pi];
+                let start = if p.weapon_sel < WEAPON_SLOTS { p.weapon_sel + 1 } else { 0 };
+                let mut n = 99usize;
+                for j in start..WEAPON_SLOTS {
+                    if p.weapon_item(j).is_some() {
+                        n = j;
+                        break;
+                    }
+                }
+                n
+            };
+            self.cmd(Cmd::SelectWeapon(next));
+        }
+    }
+
+    /// Alien terbaik untuk dibidik otomatis: paling dekat dengan arah pandang, tanpa terhalang dinding.
+    fn best_aim(&self, pos: V2, angle: f32, range: f32) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, a) in self.world.aliens.iter().enumerate() {
+            if a.state == AiState::Dead || a.hidden {
+                continue;
+            }
+            let rel = a.pos - pos;
+            let d = rel.len();
+            if d > range * 1.1 {
+                continue;
+            }
+            let diff = if d < 0.6 { 0.0 } else { angle_diff(rel.y.atan2(rel.x), angle).abs() };
+            if diff > 1.0 {
+                continue;
+            }
+            if d > 1.0 && !line_clear(&self.map, pos, a.pos) {
+                continue;
+            }
+            let score = diff + d * 0.02;
+            if best.map_or(true, |b| score < b.1) {
+                best = Some((i, score));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    /// Serang: animasi, bidik otomatis, lalu perintah ke dunia.
+    fn do_attack(&mut self, pi: usize, stun_dev: bool) {
+        let wd = self.weapon_of(pi, stun_dev);
+        let (atk_cd, pos) = {
+            let p = &self.world.players[pi];
+            (p.atk_cd, p.pos)
+        };
+        let using_stun = self.world.players[pi].current_weapon().is_none() && stun_dev && self.world.players[pi].stun_cd <= 0.0;
+        if !using_stun && atk_cd > 0.0 {
+            return;
+        }
+        let on_planet = matches!(self.world.location, Location::Planet(_));
+        // bidik otomatis: putar pandangan ke alien terdekat saat menyerang
+        if on_planet && self.settings.auto_aim {
+            let angle = self.world.players[pi].angle;
+            if let Some(i) = self.best_aim(pos, angle, wd.range) {
+                let (tp, size, id) = {
+                    let a = &self.world.aliens[i];
+                    (a.pos, a.species().size, a.id)
+                };
+                let rel = tp - pos;
+                self.world.players[pi].angle = rel.y.atan2(rel.x);
+                let d = rel.len().max(0.5);
+                self.pitch = (((0.5 * size * 1.3) - 0.66) / d).clamp(-0.5, 0.5);
+                self.aim_lock = Some(id);
+                self.aim_t = 0.7;
+            }
+        }
+        // animasi pukulan / tembakan
+        self.swing_dur = wd.cd.clamp(0.28, 0.6);
+        self.swing_t = self.swing_dur;
+        self.spread = 1.0;
+        self.audio.sfx(Sfx::Blip, &self.settings);
+        if wd.ranged {
+            self.flash_t = 0.12;
+            self.tracer = 0.12;
+        }
+        if !on_planet {
+            return;
+        }
+        let angle = self.world.players[pi].angle;
+        let map_opt = if wd.ranged { Some(&self.map) } else { None };
+        let hits = combat::find_targets(&self.world.aliens, pos, angle, wd.range, wd.cone, 1, map_opt);
+        if !hits.is_empty() {
+            self.hit_marker = 0.25;
+            self.audio.sfx(Sfx::Hit, &self.settings);
+        }
+        // klien: kirim arah terbaru lebih dulu agar host membidik benar
+        if self.role == Role::Client {
+            let snapshot = self.world.players[pi].clone();
+            if let Some(c) = self.client.as_mut() {
+                c.send_input_now(&snapshot);
+            }
+        }
+        self.cmd(Cmd::Attack);
+    }
+
+    /// Pandangan mengikuti alien yang dibidik beberapa saat setelah menyerang.
+    fn aim_follow(&mut self, pi: usize, dt: f32, user_look: f32) {
+        if self.aim_t <= 0.0 {
+            self.aim_lock = None;
+            return;
+        }
+        self.aim_t -= dt;
+        if user_look.abs() > 0.015 || !self.settings.auto_aim {
+            self.aim_lock = None;
+            self.aim_t = 0.0;
+            return;
+        }
+        let id = match self.aim_lock {
+            Some(i) => i,
+            None => return,
+        };
+        let (pos, ang) = {
+            let p = &self.world.players[pi];
+            (p.pos, p.angle)
+        };
+        let target = self.world.aliens.iter().find(|a| a.id == id && a.state != AiState::Dead).map(|a| (a.pos, a.species().size));
+        let (tp, size) = match target {
+            Some(t) => t,
+            None => {
+                self.aim_lock = None;
+                self.aim_t = 0.0;
+                return;
+            }
+        };
+        let rel = tp - pos;
+        let d = rel.len().max(0.5);
+        let diff = angle_diff(rel.y.atan2(rel.x), ang);
+        self.world.players[pi].angle = ang + diff * (1.0 - (-14.0 * dt).exp());
+        let want = (((0.5 * size * 1.3) - 0.66) / d).clamp(-0.5, 0.5);
+        self.pitch += (want - self.pitch) * (1.0 - (-10.0 * dt).exp());
+    }
+
+    /// Apakah titik bidik (tengah layar) tepat di atas alien?
+    fn aim_on_alien(&self, pi: usize) -> bool {
+        let p = &self.world.players[pi];
+        let wd = self.weapon_of(pi, false);
+        let range = if wd.ranged { wd.range } else { wd.range + 0.6 };
+        for a in &self.world.aliens {
+            if a.state == AiState::Dead || a.hidden {
+                continue;
+            }
+            let rel = a.pos - p.pos;
+            let d = rel.len();
+            if d > range || d < 0.3 {
+                continue;
+            }
+            let size = a.species().size;
+            let half = (size * 0.45 / d).atan() + 0.06;
+            if angle_diff(rel.y.atan2(rel.x), p.angle).abs() > half {
+                continue;
+            }
+            let elev = ((0.5 * size * 1.3) - 0.66) / d;
+            if (elev - self.pitch).abs() > size * 0.7 / d + 0.12 {
+                continue;
+            }
+            if d > 1.0 && !line_clear(&self.map, p.pos, a.pos) {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    fn draw_scene(&mut self, pi: usize, fx: &crate::player::equipment::Effects, dt: f32) {
         let me = &self.world.players[pi];
-        let cam = Camera { pos: me.pos, angle: me.angle };
+        let cam = Camera { pos: me.pos, angle: me.angle, pitch: self.pitch };
         let atm = match self.world.location {
             Location::Ship => planets::ship::atmosphere(),
             Location::Planet(p) => p.def().atm,
@@ -582,14 +867,15 @@ impl Game {
         let mut sprites: Vec<SpriteDraw> = Vec::new();
         for g in &self.world.ground {
             let (shape, size) = item_look(g.kind);
-            sprites.push(SpriteDraw { pos: g.pos, shape, color: g.kind.def().rarity.color(), eye: [255, 255, 255], size, lift: 0.0, yaw: g.id as f32 * 1.3 });
+            sprites.push(SpriteDraw { pos: g.pos, shape, color: g.kind.def().rarity.color(), eye: [255, 255, 255], size, lift: 0.0, yaw: g.id as f32 * 1.3, pose: Pose::default(), fall: 0.0 });
         }
         for a in &self.world.aliens {
-            if a.hidden || a.state == AiState::Dead {
+            if a.hidden {
                 continue;
             }
             let s = a.species();
-            let color = if a.stun > 0.0 { [120, 160, 255] } else { s.color };
+            let dead = a.state == AiState::Dead;
+            let color = if a.stun > 0.0 && !dead { [120, 160, 255] } else { s.color };
             let lift = if s.shape == 4 { 0.15 } else { 0.0 };
             // hadap ke pemain terdekat saat waspada, selain itu ke arah jalannya
             let goal = match a.state {
@@ -600,17 +886,72 @@ impl Game {
                 AiState::Patrol => a.target,
                 _ => a.pos + V2::from_angle(a.id as f32 * 2.4),
             };
-            sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift, yaw: face(a.pos, goal) });
+            let yaw = face(a.pos, goal);
+            let fwd = V2::from_angle(yaw);
+            let moving = match a.state {
+                AiState::Patrol => 0.5,
+                AiState::Investigate => 0.6,
+                AiState::Retreat => 0.8,
+                AiState::Chase => 1.0,
+                AiState::Attack => 0.25,
+                _ => 0.0,
+            };
+            let amt = if a.stun > 0.0 || dead { 0.0 } else if a.boost > 0.0 { 1.0 } else { moving };
+            // fase langkah dari jarak tempuh: kaki tidak meluncur di tanah
+            let walk = a.pos.dot(fwd) * 5.5 / s.size.max(0.4);
+            let atk = if a.state == AiState::Attack && a.attack_cd > 0.85 { (((1.3 - a.attack_cd) / 0.45) * std::f32::consts::PI).sin().max(0.0) } else { 0.0 };
+            let hurt = (a.hurt / combat::HURT_TIME).clamp(0.0, 1.0);
+            let fall = if dead { (a.dead_t / 0.5).clamp(0.0, 1.0) } else { 0.0 };
+            sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift, yaw, pose: Pose { walk, amt, atk, hurt }, fall });
         }
+        let mut new_prev: Vec<(u32, V2, f32)> = Vec::new();
         for p in &self.world.players {
+            let old = self.prev_pos.iter().find(|q| q.0 == p.id).map(|q| (q.1, q.2));
+            let mut timer = old.map_or(0.0, |o| o.1 - dt);
+            if let Some(o) = old {
+                if o.0.dist(p.pos) > 0.002 {
+                    timer = 0.25;
+                }
+            }
+            new_prev.push((p.id, p.pos, timer.max(0.0)));
             if p.id != self.my_id && p.alive {
                 let color = [[196, 150, 40], [60, 130, 130], [150, 70, 50], [110, 130, 70]][(p.id % 4) as usize];
-                sprites.push(SpriteDraw { pos: p.pos, shape: 8, color, eye: [255, 255, 255], size: 0.7, lift: 0.0, yaw: p.angle });
+                let fwd = V2::from_angle(p.angle);
+                let amt = if timer > 0.0 { if p.sprinting { 1.0 } else { 0.6 } } else { 0.0 };
+                let pose = Pose { walk: p.pos.dot(fwd) * 5.5 / 0.7, amt, atk: 0.0, hurt: 0.0 };
+                sprites.push(SpriteDraw { pos: p.pos, shape: 8, color, eye: [255, 255, 255], size: 0.7, lift: 0.0, yaw: p.angle, pose, fall: 0.0 });
             }
         }
         let torch = me.flashlight && me.alive;
-        let height = self.settings.render_height();
         let alive = me.alive;
+        let held = Self::held_of(me.current_weapon().map(|w| w.0));
+        let ranged = me.current_weapon().map_or(false, |w| w.1.ranged);
+        self.prev_pos = new_prev;
+
+        // pemandangan di luar jendela pesawat
+        let sv = match &self.world.company.ship.travel {
+            Some(t) => {
+                let d = t.to.def();
+                let pr = t.progress;
+                SpaceView {
+                    planet: pr > 0.35,
+                    theme: (t.to.index() + 1) as u8,
+                    col: d.atm.floor,
+                    glow: d.atm.fog,
+                    radius: 0.05 + 0.5 * ((pr - 0.35) / 0.65).clamp(0.0, 1.0).powi(2),
+                    warp: if pr < 0.85 { 1.0 } else { ((1.0 - pr) / 0.15).clamp(0.0, 1.0) },
+                }
+            }
+            None => {
+                let lp = self.world.company.last_planet;
+                let d = lp.def();
+                SpaceView { planet: true, theme: (lp.index() + 1) as u8, col: d.atm.floor, glow: d.atm.fog, radius: 0.34, warp: 0.0 }
+            }
+        };
+        self.renderer.space = sv;
+        let swing = if self.swing_t > 0.0 { (1.0 - self.swing_t / self.swing_dur.max(0.05)).clamp(0.001, 1.0) } else { 0.0 };
+        self.renderer.hand = HandState { held, swing, flash: if ranged { (self.flash_t / 0.12).clamp(0.0, 1.0) } else { 0.0 } };
+        let height = self.settings.render_height();
         self.renderer.render(&self.map, &cam, &atm, &sprites, torch, fx.light, self.time, height, alive);
     }
 

@@ -22,6 +22,28 @@ fn skin(col: [u8; 3], tex: u8) -> Mat {
 fn light(col: [u8; 3]) -> Mat {
     Mat { col, tex: T_FLAT, emissive: true, outline: true }
 }
+/// Pose animasi satu makhluk pada frame ini.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pose {
+    /// fase langkah (radian); berasal dari jarak tempuh sehingga kaki tidak "meluncur"
+    pub walk: f32,
+    /// 0 = diam, 1 = berlari penuh
+    pub amt: f32,
+    /// 0..1 puncak gerakan menyerang (menerkam, rahang terbuka)
+    pub atk: f32,
+    /// 0..1 kilat saat terkena pukulan
+    pub hurt: f32,
+}
+
+fn mix_col(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
+    ]
+}
+
 pub fn tint(c: [u8; 3], m: f32) -> [u8; 3] {
     [
         (c[0] as f32 * m).clamp(0.0, 255.0) as u8,
@@ -53,7 +75,17 @@ fn tentacle(b: &mut Builder, base: P3, dir: P3, len: f32, r: f32, m: Mat, t: f32
 /// Bangun model `shape` di posisi yang sudah diatur `Builder::place`.
 /// Tinggi model sekitar 0..1, menghadap +z.
 pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: bool, b: &mut Builder) {
-    let w = t * 4.5 + p;
+    let idle = Pose { walk: t * 4.5 + p, amt: 0.0, atk: 0.0, hurt: 0.0 };
+    build_pose(shape, color, eye, t, p, blink, &idle, b);
+}
+
+/// Seperti `build`, tetapi dengan pose animasi (berjalan, menyerang, terkena pukul).
+#[allow(clippy::too_many_arguments)]
+pub fn build_pose(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: bool, pose: &Pose, b: &mut Builder) {
+    let w = pose.walk;
+    let g = pose.amt;
+    let atk = pose.atk;
+    let color = if pose.hurt > 0.0 { mix_col(color, [255, 255, 255], (pose.hurt * 0.75).min(0.75)) } else { color };
     let base = skin(color, T_SPOTS);
     let dark = skin(tint(color, 0.55), T_SKIN);
     let pale = skin(tint(color, 1.35), T_SKIN);
@@ -80,7 +112,7 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
                 b.tube([0.0, 0.58, z], [0.0, 0.73 - k as f32 * 0.025, z - 0.07], 0.05, 0.0, 4, dark, false);
             }
             for (i, (lx, lz)) in [(-0.19f32, 0.17f32), (0.19, 0.17), (-0.19, -0.2), (0.19, -0.2)].iter().enumerate() {
-                let off = (w + i as f32 * 1.57).sin() * 0.05;
+                let off = (w + i as f32 * 1.57).sin() * 0.06 * g;
                 leg(b, [*lx, 0.3, *lz], [lx * 1.25, 0.16 + off.max(0.0), lz + off], [lx * 1.2, 0.0, lz + off], 0.075, dark);
             }
         }
@@ -90,7 +122,7 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
             b.ell([0.0, 0.40, -0.02], [0.08, 0.12, 0.07], dark);
             b.ell([0.0, 0.81, 0.08], [0.095, 0.095, 0.11], base);
             b.tube([0.0, 0.86, 0.05], [0.0, 1.03, -0.24], 0.085, 0.0, 6, dark, false);
-            b.ell([0.0, 0.74, 0.16], [0.06, 0.04, 0.06], maw);
+            b.ell([0.0, 0.74 - atk * 0.03, 0.16], [0.06, 0.04 + atk * 0.05, 0.06], maw);
             for k in 0..3 {
                 let x = -0.035 + k as f32 * 0.035;
                 b.tube([x, 0.765, 0.205], [x, 0.725, 0.21], 0.012, 0.0, 3, tooth, false);
@@ -98,14 +130,14 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
             for sd in [-1.0f32, 1.0] {
                 b.ell([sd * 0.048, 0.83, 0.175], [0.028, 0.022, 0.02], eyes);
                 let ph = w + if sd > 0.0 { PI } else { 0.0 };
-                let sw = ph.sin() * 0.07;
-                let elbow = [sd * 0.25, 0.48, 0.02 + sw];
-                let hand = [sd * 0.24, 0.29, 0.19 + sw];
+                let sw = ph.sin() * 0.07 * g;
+                let elbow = [sd * 0.25, 0.48 + atk * 0.1, 0.02 + sw + atk * 0.12];
+                let hand = [sd * 0.24, 0.29 + atk * 0.2, 0.19 + sw + atk * 0.3];
                 leg(b, [sd * 0.13, 0.67, 0.0], elbow, hand, 0.045, dark);
                 for f in [-0.035f32, 0.0, 0.035] {
                     b.tube(hand, [hand[0] + f, hand[1] - 0.09, hand[2] + 0.07], 0.012, 0.0, 3, tooth, false);
                 }
-                let lg = ph.sin() * 0.08;
+                let lg = ph.sin() * 0.08 * g;
                 leg(b, [sd * 0.08, 0.38, 0.0], [sd * 0.14, 0.24, 0.14 + lg], [sd * 0.11, 0.03, -0.02 + lg], 0.06, dark);
                 b.bx([sd * 0.11, 0.02, 0.05 + lg], [0.04, 0.022, 0.08], dark);
                 b.tube([sd * 0.09, 0.66, -0.08], [sd * 0.17, 0.82, -0.2], 0.03, 0.0, 4, pale, false);
@@ -122,20 +154,20 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
                 let z = 0.06 - k as f32 * 0.11;
                 b.tube([0.0, 0.43, z], [0.0, 0.56, z - 0.05], 0.035, 0.0, 4, tooth, false);
             }
-            b.ell([0.0, 0.25, 0.2], [0.1, 0.07, 0.07], maw);
+            b.ell([0.0, 0.25, 0.2], [0.1, 0.07 + atk * 0.05, 0.07], maw);
             for (ex, ey) in [(-0.07f32, 0.35f32), (0.07, 0.35), (-0.14, 0.32), (0.14, 0.32)] {
                 b.ell([ex, ey, 0.19], [0.032, 0.032, 0.028], eyes);
             }
             for sd in [-1.0f32, 1.0] {
                 b.tube([sd * 0.05, 0.22, 0.25], [sd * 0.02, 0.14, 0.31], 0.022, 0.0, 4, tooth, false);
-                let snap = ((t * 2.5 + p + sd).sin() * 0.5 + 0.5) * 0.06;
+                let snap = ((t * 2.5 + p + sd).sin() * 0.5 + 0.5) * 0.06 + atk * 0.2;
                 leg(b, [sd * 0.19, 0.28, 0.1], [sd * 0.36, 0.34, 0.2], [sd * 0.31, 0.27, 0.34], 0.06, base);
                 b.ell([sd * 0.31, 0.27, 0.36], [0.08, 0.065, 0.09], pale);
                 b.tube([sd * 0.27, 0.3, 0.4], [sd * (0.27 - snap), 0.32, 0.55], 0.038, 0.0, 4, dark, false);
                 b.tube([sd * 0.36, 0.25, 0.4], [sd * (0.33 + snap), 0.22, 0.55], 0.038, 0.0, 4, dark, false);
                 for i in 0..3 {
                     let z = -0.2 + i as f32 * 0.14;
-                    let sw = (t * 6.0 + p + i as f32 * 2.0 + sd).sin() * 0.05;
+                    let sw = (w + i as f32 * 2.0 + sd).sin() * 0.07 * g;
                     leg(b, [sd * 0.2, 0.28, z], [sd * 0.4, 0.45, z], [sd * 0.48, 0.0, z + sw], 0.034, dark);
                 }
             }
@@ -145,11 +177,11 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
             let br = 1.0 + 0.03 * (t * 2.0 + p).sin();
             b.ell([0.0, 0.52, -0.02], [0.32, 0.30 * br, 0.28], dark);
             b.ell([0.0, 0.76, 0.04], [0.27, 0.21 * br, 0.23], base);
-            b.ell([0.0, 0.58, 0.22], [0.19, 0.105, 0.09], maw);
+            b.ell([0.0, 0.58, 0.22], [0.19, 0.105 + atk * 0.08, 0.09], maw);
             for k in 0..6 {
                 let x = -0.14 + k as f32 * 0.056;
                 b.tube([x, 0.66, 0.29], [x, 0.585, 0.31], 0.018, 0.0, 3, tooth, false);
-                b.tube([x, 0.495, 0.29], [x, 0.565, 0.31], 0.018, 0.0, 3, tooth, false);
+                b.tube([x, 0.495 - atk * 0.06, 0.29], [x, 0.565 - atk * 0.04, 0.31], 0.018, 0.0, 3, tooth, false);
             }
             for sd in [-1.0f32, 1.0] {
                 b.ell([sd * 0.12, 0.79, 0.23], [0.072, 0.06, 0.045], eyes);
@@ -161,14 +193,16 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
                 }
                 b.ell([sd * 0.3, 0.6, 0.06], [0.07, 0.07, 0.07], bio);
                 let sw = (t * 2.0 + p + sd).sin() * 0.06;
-                leg(b, [sd * 0.28, 0.66, 0.02], [sd * 0.5, 0.55, 0.12], [sd * 0.45, 0.3 + sw, 0.32], 0.085, base);
+                let hy = 0.3 + sw + atk * 0.35;
+                let hz = 0.32 + atk * 0.25;
+                leg(b, [sd * 0.28, 0.66, 0.02], [sd * 0.5, 0.55 + atk * 0.15, 0.12 + atk * 0.1], [sd * 0.45, hy, hz], 0.085, base);
                 for f in [-0.05f32, 0.05] {
-                    b.tube([sd * 0.45, 0.3 + sw, 0.32], [sd * 0.45 + f, 0.16 + sw, 0.4], 0.028, 0.0, 4, tooth, false);
+                    b.tube([sd * 0.45, hy, hz], [sd * 0.45 + f, hy - 0.14, hz + 0.08], 0.028, 0.0, 4, tooth, false);
                 }
             }
             for i in 0..6 {
                 let a = i as f32 * PI / 3.0 + 0.3;
-                tentacle(b, [a.cos() * 0.19, 0.33, a.sin() * 0.19], [a.cos() * 0.55, -0.68, a.sin() * 0.55], 0.48, 0.078, dark, t, p + i as f32, 0.08);
+                tentacle(b, [a.cos() * 0.19, 0.33, a.sin() * 0.19], [a.cos() * 0.55, -0.68, a.sin() * 0.55], 0.48, 0.078, dark, t, p + i as f32, 0.08 + 0.07 * g);
             }
         }
         4 => {
@@ -178,13 +212,13 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
             b.ell([0.0, 0.69, 0.0], [0.27 * pulse, 0.045, 0.27 * pulse], pale);
             b.ell([0.0, 0.74, 0.21 * pulse], [0.075, 0.075, 0.05], eyes);
             for sd in [-1.0f32, 1.0] {
-                let flap = (t * 3.0 + p).sin() * 0.14;
+                let flap = (t * (3.0 + 5.0 * g) + p).sin() * 0.14;
                 b.quad([[sd * 0.2, 0.78, 0.08], [sd * 0.56, 0.84 + flap, -0.08], [sd * 0.46, 0.66 + flap, -0.2], [sd * 0.2, 0.68, -0.08]], 2.0, 1.0, pale);
                 b.ell([sd * 0.11, 0.88, 0.17], [0.028, 0.028, 0.028], bio);
             }
             for i in 0..6 {
                 let a = i as f32 * PI / 3.0;
-                tentacle(b, [a.cos() * 0.15, 0.66, a.sin() * 0.15], [0.0, -1.0, 0.0], 0.52, 0.032, dark, t, p + i as f32, 0.09);
+                tentacle(b, [a.cos() * 0.15, 0.66, a.sin() * 0.15], [0.0, -1.0, 0.0], 0.52, 0.032, dark, t, p + i as f32, 0.09 + atk * 0.12);
             }
         }
         S_CRATE => {
@@ -250,7 +284,7 @@ pub fn build(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: boo
             b.bx([0.0, 0.87, 0.145], [0.1, 0.055, 0.025], light([120, 230, 220]));
             b.ell([0.11, 0.98, 0.07], [0.03, 0.03, 0.03], light([255, 240, 190]));
             for sd in [-1.0f32, 1.0] {
-                let sw = (w + if sd > 0.0 { PI } else { 0.0 }).sin() * 0.07;
+                let sw = (w + if sd > 0.0 { PI } else { 0.0 }).sin() * 0.07 * g;
                 leg(b, [sd * 0.19, 0.66, 0.0], [sd * 0.27, 0.48, sw * 0.5], [sd * 0.27, 0.32, sw], 0.06, suit);
                 leg(b, [sd * 0.09, 0.34, 0.0], [sd * 0.1, 0.18, sw * 0.6], [sd * 0.1, 0.04, -sw], 0.078, suit);
                 b.bx([sd * 0.1, 0.035, 0.03 - sw], [0.065, 0.035, 0.1], skin([52, 44, 40], T_SKIN));

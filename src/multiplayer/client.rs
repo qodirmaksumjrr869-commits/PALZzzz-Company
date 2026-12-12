@@ -89,6 +89,13 @@ impl Client {
         }
     }
 
+    /// Kirim posisi/arah sekarang juga (tanpa menunggu timer), mis. sebelum menyerang.
+    pub fn send_input_now(&self, p: &PlayerData) {
+        if self.status == Conn::Connected {
+            self.net.send(self.server, &Msg::Input { pos: p.pos, angle: p.angle, flashlight: p.flashlight, sprint: p.sprinting });
+        }
+    }
+
     pub fn send_cmd(&self, cmd: Cmd) {
         self.net.send(self.server, &Msg::Command(cmd));
     }

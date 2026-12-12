@@ -11,6 +11,12 @@ pub struct Settings {
     pub quality: u8,
     pub render_scale: f32,
     pub sensitivity: f32,
+    /// sensitivitas kamera vertikal
+    pub sens_y: f32,
+    /// balik arah vertikal
+    pub invert_y: bool,
+    /// bidikan otomatis ke alien saat menyerang
+    pub auto_aim: bool,
     /// 0 Indonesia, 1 English
     pub language: u8,
     pub control_scale: f32,
@@ -27,6 +33,9 @@ impl Default for Settings {
             quality: 1,
             render_scale: 0.7,
             sensitivity: 1.0,
+            sens_y: 0.8,
+            invert_y: false,
+            auto_aim: true,
             language: 0,
             control_scale: 1.0,
             last_addr: String::new(),
@@ -103,7 +112,7 @@ pub fn draw(s: &mut Settings, tap: Option<Vec2>) -> bool {
     }
     let d = stepper("Render Scale", &pct(s.render_scale), x2, y0, colw, tap);
     adj(&mut s.render_scale, d, 0.1, 0.2, 1.0);
-    let d = stepper("Sensitivitas", &format!("{:.1}x", s.sensitivity), x2, y0 + rh, colw, tap);
+    let d = stepper("Sensitivitas Horiz.", &format!("{:.1}x", s.sensitivity), x2, y0 + rh, colw, tap);
     adj(&mut s.sensitivity, d, 0.1, 0.3, 3.0);
     let d = stepper("Bahasa", if s.language == 0 { "Indonesia" } else { "English" }, x2, y0 + rh * 2.0, colw, tap);
     if d != 0 {
@@ -112,8 +121,21 @@ pub fn draw(s: &mut Settings, tap: Option<Vec2>) -> bool {
     let d = stepper("Ukuran Kontrol", &format!("{:.1}x", s.control_scale), x2, y0 + rh * 3.0, colw, tap);
     adj(&mut s.control_scale, d, 0.1, 0.6, 1.6);
 
-    let note = "Kontrol sentuh: joystick kiri, geser area kanan untuk melihat. Keyboard: WASD, panah, E aksi, Spasi serang, Shift lari, F senter, I tas, Tab scanner, G equipment, Esc jeda.";
-    draw_text(&crate::common::clip(note, 120), area.x, y0 + rh * 4.6, u() * 12.0, c_dim());
+    let d = stepper("Sensitivitas Vert.", &format!("{:.1}x", s.sens_y), x1, y0 + rh * 4.0, colw, tap);
+    adj(&mut s.sens_y, d, 0.1, 0.3, 3.0);
+    let d = stepper("Balik Vertikal", if s.invert_y { "Ya" } else { "Tidak" }, x2, y0 + rh * 4.0, colw, tap);
+    if d != 0 {
+        s.invert_y = !s.invert_y;
+    }
+    let d = stepper("Auto Aim", if s.auto_aim { "Nyala" } else { "Mati" }, x1, y0 + rh * 5.0, colw, tap);
+    if d != 0 {
+        s.auto_aim = !s.auto_aim;
+    }
+
+    let note1 = "Sentuh: joystick kiri, geser area kanan untuk melihat (atas/bawah juga). Hotbar: ketuk slot.";
+    let note2 = "Keyboard: WASD, panah, E aksi, Spasi serang, Shift lari, F senter, I tas, Tab scanner, 1-0 hotbar, Q senjata, Esc jeda.";
+    draw_text(&crate::common::clip(note1, 110), area.x, y0 + rh * 6.2, u() * 12.0, c_dim());
+    draw_text(&crate::common::clip(note2, 120), area.x, y0 + rh * 6.2 + u() * 14.0, u() * 12.0, c_dim());
     let back = Rect::new(area.x + area.w * 0.5 - u() * 70.0, area.y + area.h - u() * 36.0, u() * 140.0, u() * 32.0);
     closed || button(back, tr(s.language, "KEMBALI", "BACK"), tap, true)
 }

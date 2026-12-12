@@ -38,6 +38,13 @@ pub enum ItemKind {
     MedKit,
     OxygenCanister,
     DataChip,
+    BioGoggles,
+    PlasmaBlade,
+    ShockBaton,
+    PowerHammer,
+    PulsePistol,
+    PlasmaRifle,
+    ScatterCannon,
 }
 
 pub const ALL_ITEMS: &[ItemKind] = &[
@@ -76,6 +83,13 @@ pub const ALL_ITEMS: &[ItemKind] = &[
     ItemKind::MedKit,
     ItemKind::OxygenCanister,
     ItemKind::DataChip,
+    ItemKind::BioGoggles,
+    ItemKind::PlasmaBlade,
+    ItemKind::ShockBaton,
+    ItemKind::PowerHammer,
+    ItemKind::PulsePistol,
+    ItemKind::PlasmaRifle,
+    ItemKind::ScatterCannon,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +101,7 @@ pub enum Category {
     Minerals,
     Mission,
     Consumable,
+    Weapon,
 }
 
 impl Category {
@@ -99,6 +114,7 @@ impl Category {
             Category::Minerals => "Minerals",
             Category::Mission => "Mission Items",
             Category::Consumable => "Consumables",
+            Category::Weapon => "Weapons",
         }
     }
 }
@@ -141,6 +157,26 @@ pub enum EquipSlot {
     Stun,
     Mining,
     Portable,
+    Eyes,
+}
+
+/// Parameter satu senjata. Tangan kosong = `fist()`.
+#[derive(Clone, Copy, Debug)]
+pub struct WeaponDef {
+    pub ranged: bool,
+    pub dmg: f32,
+    pub range: f32,
+    /// setengah sudut kerucut bidik (radian)
+    pub cone: f32,
+    /// jeda antar serangan (detik)
+    pub cd: f32,
+    pub stun: f32,
+    /// jumlah alien maksimum yang kena sekali serang
+    pub targets: usize,
+}
+
+pub fn fist() -> WeaponDef {
+    WeaponDef { ranged: false, dmg: 8.0, range: 1.9, cone: 0.7, cd: 0.7, stun: 0.0, targets: 1 }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -205,7 +241,33 @@ impl ItemKind {
             MedKit => d("Med Kit", "Memulihkan 50 HP.", C::Consumable, R::Common, 200, 60, 0.4, None, true),
             OxygenCanister => d("Oxygen Canister", "Memulihkan 50 oksigen.", C::Consumable, R::Common, 150, 40, 0.5, None, true),
             DataChip => d("Data Chip", "Chip data misi darurat.", C::Mission, R::Rare, 0, 0, 0.1, None, false),
+            BioGoggles => d("Bio-Scan Goggles", "Kacamata hijau: layar kehijauan + bar darah alien (sehat/sekarat).", C::Hunting, R::Rare, 1600, 640, 0.5, Some(S::Eyes), true),
+            PlasmaBlade => d("Plasma Blade", "Pisau plasma jarak dekat. Damage 18, cepat.", C::Weapon, R::Uncommon, 900, 360, 1.0, None, true),
+            ShockBaton => d("Shock Baton", "Tongkat setrum jarak dekat: damage 12 + setrum 1 dtk.", C::Weapon, R::Uncommon, 1100, 440, 1.2, None, true),
+            PowerHammer => d("Power Hammer", "Palu berat jarak dekat: damage 34, ayunan lambat.", C::Weapon, R::Rare, 2400, 960, 3.0, None, true),
+            PulsePistol => d("Pulse Pistol", "Pistol energi jarak jauh. Damage 14, jangkauan 14 m.", C::Weapon, R::Uncommon, 1500, 600, 1.0, None, true),
+            PlasmaRifle => d("Plasma Rifle", "Senapan plasma jarak jauh. Damage 22, jangkauan 18 m.", C::Weapon, R::Rare, 3200, 1280, 2.5, None, true),
+            ScatterCannon => d("Scatter Cannon", "Shotgun energi: damage besar, bisa kena beberapa alien.", C::Weapon, R::Epic, 3800, 1520, 3.5, None, true),
         }
+    }
+
+    /// Data senjata (None = bukan senjata).
+    pub fn weapon(self) -> Option<WeaponDef> {
+        use ItemKind::*;
+        let w = |ranged: bool, dmg: f32, range: f32, cone: f32, cd: f32, stun: f32, targets: usize| WeaponDef { ranged, dmg, range, cone, cd, stun, targets };
+        match self {
+            PlasmaBlade => Some(w(false, 18.0, 2.0, 0.8, 0.45, 0.0, 1)),
+            ShockBaton => Some(w(false, 12.0, 2.0, 0.8, 0.55, 1.0, 1)),
+            PowerHammer => Some(w(false, 34.0, 2.1, 0.9, 1.1, 0.0, 2)),
+            PulsePistol => Some(w(true, 14.0, 14.0, 0.35, 0.4, 0.0, 1)),
+            PlasmaRifle => Some(w(true, 22.0, 18.0, 0.3, 0.7, 0.0, 1)),
+            ScatterCannon => Some(w(true, 40.0, 8.0, 0.6, 1.3, 0.0, 3)),
+            _ => None,
+        }
+    }
+
+    pub fn is_weapon(self) -> bool {
+        self.weapon().is_some()
     }
 
     pub fn is_machine(self) -> bool {
@@ -268,8 +330,21 @@ mod tests {
         assert!(v.is_empty());
     }
     #[test]
+    fn weapons_have_stats() {
+        let n = ALL_ITEMS.iter().filter(|k| k.is_weapon()).count();
+        assert_eq!(n, 6);
+        for k in ALL_ITEMS {
+            if k.def().cat == Category::Weapon {
+                assert!(k.is_weapon(), "{:?} tanpa data senjata", k);
+            }
+        }
+        assert!(ItemKind::PlasmaRifle.weapon().map_or(false, |w| w.ranged));
+        assert!(ItemKind::BioGoggles.def().shop);
+    }
+
+    #[test]
     fn catalog_complete() {
-        assert_eq!(ALL_ITEMS.len(), 35);
+        assert_eq!(ALL_ITEMS.len(), 42);
         assert_eq!(ItemKind::Flashlight.def().price, 250);
         assert_eq!(ItemKind::ProtectiveSuit.def().price, 1500);
         assert_eq!(ItemKind::IndustrialCooker.def().price, 4500);

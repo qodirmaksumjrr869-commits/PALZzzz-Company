@@ -25,16 +25,20 @@ fn cards(tab: usize, qty: u32, w: &World, me: u32) -> Vec<Card> {
     let planet = w.company.last_planet;
     let ship = &w.company.ship;
     match tab {
-        0 => {
+        0 | 1 => {
             for k in ALL_ITEMS {
                 let d = k.def();
                 if !d.shop {
                     continue;
                 }
+                // tab 0 = perlengkapan, tab 1 = senjata
+                if (tab == 1) != (d.cat == Category::Weapon) {
+                    continue;
+                }
                 let e = w.company.market.entry(*k);
                 let price = buy_price(e, planet);
                 let owned = k.is_machine() && ship.has(*k);
-                let q = if k.is_machine() { 1 } else { qty };
+                let q = if k.is_machine() || k.is_weapon() { 1 } else { qty };
                 let ok = !owned && e.stock >= q && w.company.credits >= price * q as i64;
                 list.push(Card {
                     item: Some(*k),
@@ -45,7 +49,7 @@ fn cards(tab: usize, qty: u32, w: &World, me: u32) -> Vec<Card> {
                 });
             }
         }
-        1 => {
+        2 => {
             for k in ALL_ITEMS {
                 let d = k.def();
                 if d.sell <= 0 {
@@ -101,7 +105,8 @@ pub fn draw(ps: &mut PanelState, w: &World, me: u32, view: &mut Renderer, time: 
     text_c("TOKO PALZzz", sign.x + sign.w * 0.5, sign.y + sign.h * 0.5, 19.0 * k, Color::from_rgba(70, 34, 24, 255));
     let line = match ps.tab {
         0 => "Grrk! Lihat-lihat dulu, kru.",
-        1 => "Bawa apa dari luar sana?",
+        1 => "Senjata bagus, harga bagus. Grrk!",
+        2 => "Bawa apa dari luar sana?",
         _ => "Semua tercatat di buku.",
     };
     let bubble = Rect::new(scene.x + 8.0 * k, scene.y + scene.h - 30.0 * k, scene.w - 16.0 * k, 22.0 * k);
@@ -110,7 +115,7 @@ pub fn draw(ps: &mut PanelState, w: &World, me: u32, view: &mut Renderer, time: 
 
     // ---------- daftar ----------
     let panel = Rect::new(left_w + 4.0 * k, 8.0 * k, sw - left_w - 12.0 * k, sh - 16.0 * k);
-    let area = tabs(Rect::new(panel.x, panel.y, panel.w - 40.0 * k, panel.h), &["Beli", "Jual", "Riwayat"], &mut ps.tab, tap);
+    let area = tabs(Rect::new(panel.x, panel.y, panel.w - 40.0 * k, panel.h), &["Beli", "Senjata", "Jual", "Riwayat"], &mut ps.tab, tap);
     out.close = button(Rect::new(panel.x + panel.w - 34.0 * k, panel.y, 34.0 * k, 26.0 * k), "X", tap, true);
     draw_text(
         &format!("{}  |  Pasar: {}", fmt_cr(w.company.credits), w.company.last_planet.def().name),
@@ -119,7 +124,7 @@ pub fn draw(ps: &mut PanelState, w: &World, me: u32, view: &mut Renderer, time: 
         14.0 * k,
         Color::from_rgba(255, 220, 90, 255),
     );
-    if ps.tab < 2 {
+    if ps.tab == 0 || ps.tab == 2 {
         qty_button(Rect::new(panel.x, area.y, panel.w, 26.0 * k), &mut ps.qty, tap);
     }
 

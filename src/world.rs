@@ -10,9 +10,9 @@ use crate::economy::marketplace::Market;
 use crate::economy::pricing::{buy_price, sell_price};
 use crate::economy::trading::{record, Transaction};
 use crate::missions::mission::{MissionBoard, MissionEvent};
-use crate::planets::{Location, Map, PlanetId};
+use crate::planets::{Location, Map, PlanetId, ALL_PLANETS};
 use crate::player::equipment::effects;
-use crate::player::PlayerData;
+use crate::player::{PlayerData, HOTBAR, WEAPON_SLOTS};
 use crate::spaceship::spaceship::{Ship, Travel};
 use crate::spaceship::storage::can_store;
 use crate::spaceship::upgrades::{UpgradeKind, MAX_LEVEL};
@@ -60,6 +60,13 @@ pub enum Cmd {
     Deliver(u32),
     AcceptMission(u32),
     Rest,
+    /// isi (atau kosongkan) slot hotbar barang
+    SetHot(usize, Option<ItemKind>),
+    SelectHot(usize),
+    /// isi (atau kosongkan) slot senjata
+    SetWeapon(usize, Option<ItemKind>),
+    /// pilih slot senjata (angka di luar slot = tangan kosong)
+    SelectWeapon(usize),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,11 +103,11 @@ impl World {
     pub fn new(seed: u32) -> World {
         let mut rng = Rng::new(seed);
         let board = ContractBoard::new(&mut rng);
-        let missions = MissionBoard::new(&mut rng, &[PlanetId::Mars]);
+        let missions = MissionBoard::new(&mut rng, &ALL_PLANETS);
         let company = Company {
             credits: START_CREDITS,
             ship: Ship::new(),
-            unlocked: vec![PlanetId::Mars],
+            unlocked: ALL_PLANETS.to_vec(),
             jobs: Vec::new(),
             market: Market::new(),
             board,
@@ -246,6 +253,12 @@ impl World {
                     self.company.ship.machines.push(kind);
                 } else {
                     self.players[pi].inv.add(kind, qty);
+                    self.players[pi].auto_slot(kind);
+                    if kind.is_weapon() && self.players[pi].current_weapon().is_none() {
+                        if let Some(i) = self.players[pi].weapons.iter().position(|w| *w == Some(kind)) {
+                            self.players[pi].weapon_sel = i;
+                        }
+                    }
                 }
                 record(&mut self.company.history, self.time, format!("Beli {} x{}", d.name, qty), -total);
                 Ok(format!("Membeli {} x{} ({})", d.name, qty, fmt_cr(total)))
@@ -336,6 +349,7 @@ impl World {
                 }
                 stack_remove(&mut self.company.ship.storage, kind, qty);
                 self.players[pi].inv.add(kind, qty);
+                self.players[pi].auto_slot(kind);
                 Ok(format!("Diambil: {} x{}", kind.def().name, qty))
             }
             Cmd::StartJob(recipe) => {
@@ -415,6 +429,7 @@ impl World {
                 }
                 self.ground.remove(gi);
                 self.players[pi].inv.add(item.kind, item.qty);
+                self.players[pi].auto_slot(item.kind);
                 self.mission_event(MissionEvent::Collected(item.kind, item.qty));
                 Ok(format!("Mengambil {} x{}", item.kind.def().name, item.qty))
             }
@@ -427,34 +442,100 @@ impl World {
                 let fx = effects(&self.players[pi].inv, &self.company.ship.upgrades);
                 let pos = self.players[pi].pos;
                 let ang = self.players[pi].angle;
-                let use_stun = fx.stun && self.players[pi].stun_cd <= 0.0;
+                let weapon = self.players[pi].current_weapon();
+                let use_stun = weapon.is_none() && fx.stun && self.players[pi].stun_cd <= 0.0;
                 if !use_stun && self.players[pi].atk_cd > 0.0 {
                     return Ok(String::new());
                 }
-                let (range, cone, dmg, stun_t) = if use_stun { (7.0, 0.4, 25.0, 3.5) } else { (1.9, 0.7, 8.0, 0.0) };
+                let w: WeaponDef = match weapon {
+                    Some((_, wd)) => wd,
+                    None => {
+                        if use_stun {
+                            WeaponDef { ranged: true, dmg: 25.0, range: 7.0, cone: 0.4, cd: 0.7, stun: 3.5, targets: 1 }
+                        } else {
+                            fist()
+                        }
+                    }
+                };
                 if use_stun {
                     self.players[pi].stun_cd = 4.0;
                 } else {
-                    self.players[pi].atk_cd = 0.7;
+                    self.players[pi].atk_cd = w.cd;
                 }
-                match combat::find_target(&self.aliens, pos, ang, range, cone) {
-                    None => Ok(if use_stun { "Setrum meleset".to_string() } else { String::new() }),
-                    Some(i) => {
-                        let killed = combat::damage(&mut self.aliens[i], dmg);
-                        if stun_t > 0.0 {
-                            combat::stun(&mut self.aliens[i], stun_t);
-                        }
-                        if killed {
-                            let (k, q) = combat::drops(&self.aliens[i]);
-                            let apos = self.aliens[i].pos;
-                            let id = self.new_id();
-                            self.ground.push(GroundItem { id, kind: k, qty: q, pos: apos });
-                            Ok(format!("{} dikalahkan! Ambil drop-nya.", self.aliens[i].species().name))
-                        } else {
-                            Ok(String::new())
-                        }
+                let map_for_los: Option<Map> = if w.ranged { Some(self.location_map()) } else { None };
+                let idxs = combat::find_targets(&self.aliens, pos, ang, w.range, w.cone, w.targets, map_for_los.as_ref());
+                if idxs.is_empty() {
+                    return Ok(if use_stun { "Setrum meleset".to_string() } else { String::new() });
+                }
+                let mut msg = String::new();
+                for i in idxs {
+                    let killed = combat::damage(&mut self.aliens[i], w.dmg);
+                    if w.stun > 0.0 {
+                        combat::stun(&mut self.aliens[i], w.stun);
+                    }
+                    if killed {
+                        let (k, q) = combat::drops(&self.aliens[i]);
+                        let apos = self.aliens[i].pos;
+                        let gid = self.new_id();
+                        self.ground.push(GroundItem { id: gid, kind: k, qty: q, pos: apos });
+                        msg = format!("{} dikalahkan! Ambil drop-nya.", self.aliens[i].species().name);
                     }
                 }
+                Ok(msg)
+            }
+            Cmd::SetHot(i, k) => {
+                let pi = self.pidx(pid)?;
+                if i >= HOTBAR {
+                    return Err("Slot tidak ada".to_string());
+                }
+                if let Some(kind) = k {
+                    if self.players[pi].inv.count(kind) == 0 {
+                        return Err("Barang tidak ada di tas".to_string());
+                    }
+                    if kind.is_weapon() {
+                        return Err("Senjata dipasang di slot senjata".to_string());
+                    }
+                }
+                self.players[pi].ensure_slots();
+                self.players[pi].hotbar[i] = k;
+                Ok(String::new())
+            }
+            Cmd::SelectHot(i) => {
+                let pi = self.pidx(pid)?;
+                if i >= HOTBAR {
+                    return Err("Slot tidak ada".to_string());
+                }
+                self.players[pi].ensure_slots();
+                self.players[pi].hot_sel = i;
+                if let Some(kind) = self.players[pi].hot_item(i) {
+                    if kind.def().slot.is_some() && !self.players[pi].inv.is_equipped(kind) {
+                        self.players[pi].inv.equip(kind)?;
+                        return Ok(format!("{} dipasang", kind.def().name));
+                    }
+                }
+                Ok(String::new())
+            }
+            Cmd::SetWeapon(i, k) => {
+                let pi = self.pidx(pid)?;
+                if i >= WEAPON_SLOTS {
+                    return Err("Slot tidak ada".to_string());
+                }
+                if let Some(kind) = k {
+                    if !kind.is_weapon() {
+                        return Err("Itu bukan senjata".to_string());
+                    }
+                    if self.players[pi].inv.count(kind) == 0 {
+                        return Err("Senjata tidak ada di tas".to_string());
+                    }
+                }
+                self.players[pi].ensure_slots();
+                self.players[pi].weapons[i] = k;
+                Ok(String::new())
+            }
+            Cmd::SelectWeapon(i) => {
+                let pi = self.pidx(pid)?;
+                self.players[pi].weapon_sel = i;
+                Ok(String::new())
             }
             Cmd::AcceptContract(id) => {
                 self.need_ship()?;
@@ -582,6 +663,10 @@ impl World {
             return;
         }
         self.time += dt as f64 * TIME_SCALE;
+        // semua planet selalu terbuka (save lama ikut terbuka)
+        if self.company.unlocked.len() < ALL_PLANETS.len() {
+            self.company.unlocked = ALL_PLANETS.to_vec();
+        }
         let now = self.time;
         self.company.market.tick(dt, &mut self.rng);
 
@@ -626,6 +711,7 @@ impl World {
         let ups = self.company.ship.upgrades.clone();
         let mut deaths: Vec<u32> = Vec::new();
         for p in self.players.iter_mut() {
+            p.init_slots();
             p.atk_cd = (p.atk_cd - dt).max(0.0);
             p.stun_cd = (p.stun_cd - dt).max(0.0);
             let fx = effects(&p.inv, &ups);
@@ -689,7 +775,13 @@ impl World {
                     }
                 }
             }
-            self.aliens.retain(|a| a.state != AiState::Dead);
+            // jasad bertahan sebentar agar animasi roboh terlihat
+            for a in self.aliens.iter_mut() {
+                if a.state == AiState::Dead {
+                    a.dead_t += dt;
+                }
+            }
+            self.aliens.retain(|a| a.state != AiState::Dead || a.dead_t < 1.6);
         }
     }
 }
@@ -746,9 +838,9 @@ mod tests {
     }
 
     #[test]
-    fn locked_planet_rejected() {
+    fn all_planets_open_from_start() {
         let (mut w, id) = game();
-        assert!(w.apply(id, Cmd::Travel(PlanetId::Uranus)).is_err());
+        assert!(w.apply(id, Cmd::Travel(PlanetId::Uranus)).is_ok());
     }
 }
 

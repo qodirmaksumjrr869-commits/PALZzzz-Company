@@ -16,6 +16,8 @@ pub struct Effects {
     pub stun: bool,
     pub mining: bool,
     pub cap_bonus: f32,
+    /// Bio-Scan Goggles dipakai: layar kehijauan + bar darah alien
+    pub goggles: bool,
 }
 
 pub fn effects(inv: &Inventory, up: &Upgrades) -> Effects {
@@ -38,5 +40,6 @@ pub fn effects(inv: &Inventory, up: &Upgrades) -> Effects {
         stun: has(K::StunDevice),
         mining: has(K::MiningTool),
         cap_bonus: 10.0 * up.level(UpgradeKind::InventoryCapacity) as f32,
+        goggles: has(K::BioGoggles),
     }
 }

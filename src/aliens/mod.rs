@@ -35,6 +35,12 @@ pub struct Alien {
     pub boost: f32,
     pub attack_cd: f32,
     pub hidden: bool,
+    /// sisa detik animasi terkena pukulan
+    #[serde(default)]
+    pub hurt: f32,
+    /// lama sejak mati (jasad bertahan sebentar untuk animasi roboh)
+    #[serde(default)]
+    pub dead_t: f32,
 }
 
 impl Alien {
@@ -55,6 +61,8 @@ impl Alien {
             boost: 0.0,
             attack_cd: 0.0,
             hidden: s.class == species::AlienClass::Ambush,
+            hurt: 0.0,
+            dead_t: 0.0,
         }
     }
     pub fn species(&self) -> &'static Species {

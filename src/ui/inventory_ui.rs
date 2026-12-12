@@ -14,6 +14,7 @@ fn slot_name(s: EquipSlot) -> &'static str {
         EquipSlot::Radar => "Radar",
         EquipSlot::Stun => "Senjata",
         EquipSlot::Mining => "Alat Tambang",
+        EquipSlot::Eyes => "Kacamata",
         EquipSlot::Portable => "Scanner Portabel",
     }
 }

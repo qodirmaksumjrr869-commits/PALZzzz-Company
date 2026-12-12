@@ -4,9 +4,21 @@ pub mod inventory;
 pub mod movement;
 
 use crate::common::V2;
-use crate::economy::inventory::ItemKind;
+use crate::economy::inventory::{ItemKind, WeaponDef};
 use inventory::Inventory;
 use serde::{Deserialize, Serialize};
+
+/// Jumlah slot hotbar barang dan slot khusus senjata.
+pub const HOTBAR: usize = 10;
+pub const WEAPON_SLOTS: usize = 4;
+
+fn default_hotbar() -> Vec<Option<ItemKind>> {
+    vec![None; HOTBAR]
+}
+
+fn default_weapons() -> Vec<Option<ItemKind>> {
+    vec![None; WEAPON_SLOTS]
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerData {
@@ -25,6 +37,19 @@ pub struct PlayerData {
     pub stun_cd: f32,
     pub connected: bool,
     pub inv: Inventory,
+    /// 10 slot hotbar barang (diisi lewat ketukan, tanpa membuka tas)
+    #[serde(default = "default_hotbar")]
+    pub hotbar: Vec<Option<ItemKind>>,
+    #[serde(default)]
+    pub hot_sel: usize,
+    /// slot khusus senjata (jarak dekat / jauh)
+    #[serde(default = "default_weapons")]
+    pub weapons: Vec<Option<ItemKind>>,
+    /// indeks slot senjata terpilih; di luar jangkauan = tangan kosong
+    #[serde(default)]
+    pub weapon_sel: usize,
+    #[serde(default)]
+    pub slots_init: bool,
 }
 
 impl PlayerData {
@@ -48,6 +73,73 @@ impl PlayerData {
             stun_cd: 0.0,
             connected: true,
             inv,
+            hotbar: default_hotbar(),
+            hot_sel: 0,
+            weapons: default_weapons(),
+            weapon_sel: 99,
+            slots_init: false,
+        }
+    }
+
+    /// Pastikan jumlah slot benar (save/snapshot lama bisa kosong).
+    pub fn ensure_slots(&mut self) {
+        if self.hotbar.len() != HOTBAR {
+            self.hotbar.resize(HOTBAR, None);
+        }
+        if self.weapons.len() != WEAPON_SLOTS {
+            self.weapons.resize(WEAPON_SLOTS, None);
+        }
+        if self.hot_sel >= HOTBAR {
+            self.hot_sel = 0;
+        }
+    }
+
+    /// Isi awal hotbar dari isi tas (sekali saja per pemain).
+    pub fn init_slots(&mut self) {
+        self.ensure_slots();
+        if self.slots_init {
+            return;
+        }
+        self.slots_init = true;
+        let kinds: Vec<ItemKind> = self.inv.stacks.iter().map(|s| s.kind).collect();
+        for k in kinds {
+            self.auto_slot(k);
+        }
+    }
+
+    pub fn hot_item(&self, i: usize) -> Option<ItemKind> {
+        self.hotbar.get(i).copied().flatten().filter(|k| self.inv.count(*k) > 0)
+    }
+
+    pub fn weapon_item(&self, i: usize) -> Option<ItemKind> {
+        self.weapons.get(i).copied().flatten().filter(|k| self.inv.count(*k) > 0)
+    }
+
+    /// Senjata yang sedang dipegang (None = tangan kosong).
+    pub fn current_weapon(&self) -> Option<(ItemKind, WeaponDef)> {
+        let k = self.weapon_item(self.weapon_sel)?;
+        let w = k.weapon()?;
+        Some((k, w))
+    }
+
+    /// Masukkan barang baru ke slot kosong pertama bila cocok untuk hotbar.
+    pub fn auto_slot(&mut self, k: ItemKind) {
+        self.ensure_slots();
+        if k.is_weapon() {
+            if self.weapons.contains(&Some(k)) {
+                return;
+            }
+            if let Some(i) = self.weapons.iter().position(|s| s.is_none()) {
+                self.weapons[i] = Some(k);
+            }
+            return;
+        }
+        let usable = k.def().slot.is_some() || matches!(k, ItemKind::MedKit | ItemKind::OxygenCanister);
+        if !usable || self.hotbar.contains(&Some(k)) {
+            return;
+        }
+        if let Some(i) = self.hotbar.iter().position(|s| s.is_none()) {
+            self.hotbar[i] = Some(k);
         }
     }
 }

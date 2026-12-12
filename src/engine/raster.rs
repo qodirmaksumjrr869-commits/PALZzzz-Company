@@ -18,7 +18,9 @@ pub const T_SCREEN: u8 = 10;
 pub const T_WINDOW: u8 = 11;
 pub const T_WOOD: u8 = 12;
 pub const T_STARS: u8 = 13;
-const T_COUNT: usize = 14;
+/// panel jendela: piksel ditandai (mark = 2) lalu diisi pemandangan luar pesawat
+pub const T_VIEW: u8 = 14;
+const T_COUNT: usize = 15;
 
 fn hash(x: i32, y: i32) -> u32 {
     let mut h = (x as u32).wrapping_mul(374_761_393).wrapping_add((y as u32).wrapping_mul(668_265_263));
@@ -337,7 +339,7 @@ impl Canvas {
                         self.rgba[o + ch] = (lit + (fogc[ch] - lit) * fg).clamp(0.0, 255.0) as u8;
                     }
                     self.depth[i] = iz;
-                    self.mark[i] = m.outline as u8;
+                    self.mark[i] = if m.tex == T_VIEW { 2 } else { m.outline as u8 };
                 }
                 iz += pz.1;
                 uz += pu.1;

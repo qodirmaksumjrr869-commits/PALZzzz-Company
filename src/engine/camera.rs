@@ -7,6 +7,8 @@ pub const FOV_T: f32 = 0.82;
 pub struct Camera {
     pub pos: V2,
     pub angle: f32,
+    /// kemiringan pandang vertikal (satuan tan; + = menengadah)
+    pub pitch: f32,
 }
 
 impl Camera {

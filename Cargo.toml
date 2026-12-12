@@ -1,6 +1,6 @@
 [package]
 name = "company"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "PALZzzyy Company - Space Horror 3D pixel-art game written in Rust"
 license = "MIT"
@@ -21,8 +21,8 @@ codegen-units = 1
 [package.metadata.android]
 package_name = "com.palzzzyy.company"
 label = "PALZzzyy Company"
-version_code = 2
-version_name = "0.2.0"
+version_code = 3
+version_name = "0.3.0"
 assets = "assets"
 res = "android_res"
 icon = "@mipmap/ic_launcher"
@@ -40,3 +40,7 @@ name = "android.permission.ACCESS_NETWORK_STATE"
 
 [[package.metadata.android.permission]]
 name = "android.permission.ACCESS_WIFI_STATE"
+
+# Selalu landscape (sensorLandscape = kedua arah landscape, abaikan kunci rotasi & posisi HP)
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "sensorLandscape"
