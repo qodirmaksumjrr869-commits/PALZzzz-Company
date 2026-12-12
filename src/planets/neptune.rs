@@ -41,7 +41,7 @@ pub fn def() -> PlanetDef {
         mission: "Susuri koridor cincin dan hub pusat; buru Deep Whisper.",
         danger: 4,
         unlock_cost: 18000,
-        atm: Atmosphere { ceiling: [10,15,50], floor: [15,25,70], fog: [20,40,110], fog_density: 0.07, ambient: 0.24, walls: [[40,70,160],[30,50,110],[70,110,200],[20,30,80]] },
+        atm: Atmosphere { ceiling: [4,12,58], floor: [32,64,135], fog: [55,115,225], fog_density: 0.055, ambient: 0.50, walls: [[55,105,195],[90,100,125],[110,120,140],[30,55,125]], theme: 5 },
         hazard_dps: 1.0,
         oxygen_drain: 0.7,
         wind: 1.6,

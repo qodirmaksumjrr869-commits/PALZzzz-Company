@@ -8,6 +8,8 @@ pub struct Atmosphere {
     pub fog_density: f32,
     pub ambient: f32,
     pub walls: [[u8; 3]; 4],
+    /// 0 = interior (pesawat), 1 Mars, 2 Venus, 3 Mercury, 4 Titan, 5 Neptune, 6 Uranus (luar ruangan, ada langit)
+    pub theme: u8,
 }
 
 pub fn rgb(c: [u8; 3]) -> Color {
@@ -24,7 +26,7 @@ pub fn shade(base: [u8; 3], bright: f32, fog: [u8; 3], fogt: f32) -> Color {
     let mut c = [0.0f32; 3];
     for i in 0..3 {
         let lit = base[i] as f32 * b;
-        let fogc = fog[i] as f32 * 0.55 * b.max(0.2);
+        let fogc = fog[i] as f32 * 0.75 * b.max(0.5);
         c[i] = (lit * (1.0 - fogt) + fogc * fogt).clamp(0.0, 255.0);
     }
     Color::from_rgba(c[0] as u8, c[1] as u8, c[2] as u8, 255)

@@ -41,7 +41,7 @@ pub fn def() -> PlanetDef {
         mission: "Cari bahan di area industri dan waspadai Cinder Queen.",
         danger: 2,
         unlock_cost: 2500,
-        atm: Atmosphere { ceiling: [120,60,15], floor: [90,50,20], fog: [220,120,30], fog_density: 0.08, ambient: 0.32, walls: [[190,100,40],[140,80,40],[100,70,60],[210,140,60]] },
+        atm: Atmosphere { ceiling: [150,80,20], floor: [70,38,24], fog: [245,160,55], fog_density: 0.07, ambient: 0.50, walls: [[62,42,40],[110,95,85],[140,120,95],[95,52,36]], theme: 2 },
         hazard_dps: 1.4,
         oxygen_drain: 0.5,
         wind: 0.4,

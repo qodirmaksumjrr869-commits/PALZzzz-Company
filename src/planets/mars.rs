@@ -41,7 +41,7 @@ pub fn def() -> PlanetDef {
         mission: "Telusuri laboratorium dan kumpulkan sampel biologis.",
         danger: 1,
         unlock_cost: 0,
-        atm: Atmosphere { ceiling: [90,45,30], floor: [70,35,25], fog: [150,70,40], fog_density: 0.05, ambient: 0.30, walls: [[150,80,55],[120,95,85],[170,110,70],[100,60,50]] },
+        atm: Atmosphere { ceiling: [110,55,38], floor: [150,72,42], fog: [235,140,92], fog_density: 0.045, ambient: 0.55, walls: [[150,75,45],[125,105,95],[160,140,120],[105,55,40]], theme: 1 },
         hazard_dps: 0.0,
         oxygen_drain: 0.35,
         wind: 1.0,

@@ -43,7 +43,7 @@ pub fn def() -> PlanetDef {
         mission: "Tambang mineral (butuh Mining Tool) dan buru Glint Wraith.",
         danger: 3,
         unlock_cost: 6000,
-        atm: Atmosphere { ceiling: [20,20,25], floor: [60,58,55], fog: [30,30,40], fog_density: 0.03, ambient: 0.22, walls: [[140,135,130],[90,90,100],[170,160,120],[60,60,70]] },
+        atm: Atmosphere { ceiling: [3,3,8], floor: [125,118,110], fog: [70,66,66], fog_density: 0.012, ambient: 0.75, walls: [[135,130,122],[100,100,105],[150,145,130],[78,75,76]], theme: 3 },
         hazard_dps: 0.8,
         oxygen_drain: 0.45,
         wind: 0.1,

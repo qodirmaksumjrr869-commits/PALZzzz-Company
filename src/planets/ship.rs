@@ -26,6 +26,7 @@ pub fn atmosphere() -> Atmosphere {
         fog_density: 0.03,
         ambient: 0.42,
         walls: [[90, 105, 125], [60, 80, 110], [110, 100, 90], [50, 60, 80]],
+        theme: 0,
     }
 }
 

@@ -40,7 +40,7 @@ pub fn def() -> PlanetDef {
         mission: "Temukan jalan di labirin dan kalahkan Core Devourer.",
         danger: 5,
         unlock_cost: 28000,
-        atm: Atmosphere { ceiling: [10,45,45], floor: [15,70,65], fog: [25,110,100], fog_density: 0.09, ambient: 0.22, walls: [[40,150,140],[30,100,100],[80,190,170],[20,70,80]] },
+        atm: Atmosphere { ceiling: [28,105,128], floor: [175,228,232], fog: [175,235,240], fog_density: 0.045, ambient: 0.60, walls: [[95,195,205],[110,150,160],[140,170,175],[50,120,145]], theme: 6 },
         hazard_dps: 0.9,
         oxygen_drain: 0.8,
         wind: 0.3,

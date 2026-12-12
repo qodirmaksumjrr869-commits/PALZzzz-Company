@@ -43,7 +43,7 @@ pub fn def() -> PlanetDef {
         mission: "Jelajahi fasilitas sudut dan hindari tepi danau hidrokarbon.",
         danger: 3,
         unlock_cost: 11000,
-        atm: Atmosphere { ceiling: [40,45,30], floor: [60,60,40], fog: [160,150,90], fog_density: 0.10, ambient: 0.30, walls: [[120,130,120],[170,170,140],[90,100,90],[40,60,50]] },
+        atm: Atmosphere { ceiling: [95,55,12], floor: [100,78,42], fog: [215,150,65], fog_density: 0.085, ambient: 0.48, walls: [[112,92,62],[100,100,95],[130,125,110],[62,54,46]], theme: 4 },
         hazard_dps: 1.2,
         oxygen_drain: 0.5,
         wind: 0.6,
