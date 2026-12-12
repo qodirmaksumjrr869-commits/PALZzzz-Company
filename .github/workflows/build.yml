@@ -116,16 +116,30 @@ jobs:
           PKG=com.palzzzyy.company
           APK=out/palzzzyy-company.apk
           mkdir -p test-result
-          fail() { echo "GAGAL: $1"; adb logcat -d > test-result/logcat.txt; adb exec-out screencap -p > test-result/layar.png || true; exit 1; }
+          fail() {
+            echo "GAGAL: $1"
+            adb logcat -d > test-result/logcat.txt
+            adb exec-out screencap -p > test-result/layar.png || true
+            echo "===== PENYEBAB CRASH (ringkas) ====="
+            grep -n -E "FATAL EXCEPTION|AndroidRuntime|UnsatisfiedLinkError|Fatal signal|SIGSEGV|SIGABRT|panicked|miniquad|macroquad|libc    : |DEBUG   :|backtrace|ActivityManager: (Process|Start proc|Displayed)|$PKG" test-result/logcat.txt | tail -n 80
+            echo "===== 60 BARIS TERAKHIR LOGCAT ====="
+            tail -n 60 test-result/logcat.txt
+            exit 1
+          }
 
           echo "== Install APK =="
           adb install -r "$APK" || fail "APK tidak bisa di-install (parse/signature/ABI)"
           adb shell pm list packages | grep -q "$PKG" || fail "paket tidak terdaftar setelah install"
 
+          echo "== Info emulator =="
+          adb shell getprop ro.product.cpu.abilist
+          adb shell getprop ro.build.version.sdk
+          adb shell dumpsys package "$PKG" | grep -E "primaryCpuAbi|targetSdk|versionName" | head -n 5
           echo "== Jalankan game =="
           adb logcat -c
           adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 || fail "game tidak bisa dibuka"
-          sleep 25
+          for i in 1 2 3 4 5; do sleep 3; echo "t=$((i*3))s pid: $(adb shell pidof "$PKG")"; done
+          sleep 10
           adb shell pidof "$PKG" || fail "game langsung berhenti (crash saat start)"
           adb exec-out screencap -p > test-result/layar-1-menu.png
 
