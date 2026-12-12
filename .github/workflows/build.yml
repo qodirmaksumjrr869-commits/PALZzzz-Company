@@ -48,7 +48,16 @@ jobs:
             -v "$HOME/.cargo/git":/root/.cargo/git \
             -w /root/src \
             notfl3/cargo-apk \
-            bash -c "rustup update stable && rustup default stable && rustup target add armv7-linux-androideabi aarch64-linux-android && cargo quad-apk build --release"
+            bash -c '
+              set -e
+              ls /opt/android-sdk-linux/platforms
+              P=$(ls /opt/android-sdk-linux/platforms | sed "s/android-//" | sort -n | tail -1)
+              echo "Memakai Android platform: $P"
+              sed -i "s/^android_version = .*/android_version = $P/; s/^target_sdk_version = .*/target_sdk_version = $P/" Cargo.toml
+              rustup update stable && rustup default stable
+              rustup target add armv7-linux-androideabi aarch64-linux-android
+              cargo quad-apk build --release
+            '
 
       - name: Cari APK
         run: |
