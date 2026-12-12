@@ -1,0 +1,40 @@
+[package]
+name = "palzzzyy-company"
+version = "0.1.0"
+edition = "2021"
+description = "PALZzzyy Company - Space Horror pseudo-3D (raycasting) game written in Rust"
+license = "MIT"
+
+[dependencies]
+macroquad = { version = "0.4", features = ["audio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+# ---------------------------------------------------------------------------
+# Android packaging (cargo-quad-apk, dipakai oleh .github/workflows/build.yml)
+# ---------------------------------------------------------------------------
+[package.metadata.android]
+package_name = "com.palzzzyy.company"
+label = "PALZzzyy Company"
+version_code = 1
+version_name = "0.1.0"
+assets = "assets"
+fullscreen = true
+android_version = 29
+target_sdk_version = 29
+min_sdk_version = 23
+build_targets = ["armv7-linux-androideabi", "aarch64-linux-android"]
+
+[[package.metadata.android.permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"
+
+[[package.metadata.android.permission]]
+name = "android.permission.ACCESS_WIFI_STATE"

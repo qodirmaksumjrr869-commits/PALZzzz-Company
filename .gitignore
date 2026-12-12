@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.apk
+*.aab
+.DS_Store
+slot*.json
+settings.json

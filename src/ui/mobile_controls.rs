@@ -1,0 +1,248 @@
+//! Kontrol layar sentuh: joystick kiri, area lihat kanan, tombol aksi. Keyboard/mouse untuk uji desktop.
+use super::{c_accent, text_c, u};
+use crate::common::V2;
+use macroquad::prelude::*;
+
+#[derive(Default, Clone, Copy)]
+pub struct ControlState {
+    /// x = geser kanan, y = maju
+    pub mv: V2,
+    /// perubahan sudut kamera (radian)
+    pub look: f32,
+    pub interact: bool,
+    pub attack: bool,
+    pub sprint: bool,
+    pub flashlight: bool,
+    pub inventory: bool,
+    pub scanner: bool,
+    pub equipment: bool,
+    pub pause: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum B {
+    Interact,
+    Attack,
+    Sprint,
+    Flash,
+    Inv,
+    Scan,
+    Equip,
+    Pause,
+}
+
+struct Btn {
+    b: B,
+    c: Vec2,
+    r: f32,
+    label: &'static str,
+}
+
+fn layout(scale: f32) -> Vec<Btn> {
+    let s = u() * scale;
+    let sw = screen_width();
+    let sh = screen_height();
+    let mut v = vec![
+        Btn { b: B::Interact, c: vec2(sw - 55.0 * s, sh - 55.0 * s), r: 32.0 * s, label: "AKSI" },
+        Btn { b: B::Attack, c: vec2(sw - 128.0 * s, sh - 42.0 * s), r: 26.0 * s, label: "ATK" },
+        Btn { b: B::Sprint, c: vec2(sw - 55.0 * s, sh - 128.0 * s), r: 26.0 * s, label: "LARI" },
+        Btn { b: B::Flash, c: vec2(sw - 128.0 * s, sh - 108.0 * s), r: 24.0 * s, label: "SENTER" },
+    ];
+    let names: [(B, &'static str); 4] = [(B::Inv, "TAS"), (B::Scan, "SCAN"), (B::Equip, "EQUIP"), (B::Pause, "||")];
+    for (i, (b, l)) in names.iter().enumerate() {
+        v.push(Btn { b: *b, c: vec2(sw * 0.5 - 84.0 * u() + i as f32 * 56.0 * u(), 40.0 * u()), r: 20.0 * u(), label: *l });
+    }
+    v
+}
+
+fn hit(lay: &[Btn], p: Vec2) -> Option<B> {
+    for b in lay {
+        if (p - b.c).length() <= b.r * 1.15 {
+            return Some(b.b);
+        }
+    }
+    None
+}
+
+pub struct Controls {
+    joy_id: Option<u64>,
+    joy_origin: Vec2,
+    joy_vec: Vec2,
+    look_id: Option<u64>,
+    look_last: Vec2,
+    sprint_id: Option<u64>,
+    mouse_last: Option<Vec2>,
+    pub touch_mode: bool,
+}
+
+impl Controls {
+    pub fn new() -> Controls {
+        Controls {
+            joy_id: None,
+            joy_origin: Vec2::ZERO,
+            joy_vec: Vec2::ZERO,
+            look_id: None,
+            look_last: Vec2::ZERO,
+            sprint_id: None,
+            mouse_last: None,
+            touch_mode: cfg!(target_os = "android") || cfg!(target_os = "ios"),
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.joy_id = None;
+        self.joy_vec = Vec2::ZERO;
+        self.look_id = None;
+        self.sprint_id = None;
+        self.mouse_last = None;
+    }
+
+    fn apply_button(cs: &mut ControlState, b: B) {
+        match b {
+            B::Interact => cs.interact = true,
+            B::Attack => cs.attack = true,
+            B::Flash => cs.flashlight = true,
+            B::Inv => cs.inventory = true,
+            B::Scan => cs.scanner = true,
+            B::Equip => cs.equipment = true,
+            B::Pause => cs.pause = true,
+            B::Sprint => {}
+        }
+    }
+
+    pub fn update(&mut self, sens: f32, scale: f32, dt: f32) -> ControlState {
+        let mut cs = ControlState::default();
+        let lay = layout(scale);
+        let ts = touches();
+        if !ts.is_empty() {
+            self.touch_mode = true;
+        }
+        let sw = screen_width();
+        let joy_r = 60.0 * u() * scale;
+        for t in &ts {
+            match t.phase {
+                TouchPhase::Started => {
+                    if let Some(b) = hit(&lay, t.position) {
+                        if b == B::Sprint {
+                            self.sprint_id = Some(t.id);
+                        } else {
+                            Self::apply_button(&mut cs, b);
+                        }
+                    } else if t.position.x < sw * 0.4 {
+                        if self.joy_id.is_none() {
+                            self.joy_id = Some(t.id);
+                            self.joy_origin = t.position;
+                            self.joy_vec = Vec2::ZERO;
+                        }
+                    } else if self.look_id.is_none() {
+                        self.look_id = Some(t.id);
+                        self.look_last = t.position;
+                    }
+                }
+                TouchPhase::Moved | TouchPhase::Stationary => {
+                    if Some(t.id) == self.joy_id {
+                        let mut v = (t.position - self.joy_origin) / joy_r;
+                        if v.length() > 1.0 {
+                            v = v.normalize();
+                        }
+                        self.joy_vec = v;
+                    } else if Some(t.id) == self.look_id {
+                        let d = t.position - self.look_last;
+                        self.look_last = t.position;
+                        cs.look += d.x / u() * 0.0045 * sens;
+                    }
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    if Some(t.id) == self.joy_id {
+                        self.joy_id = None;
+                        self.joy_vec = Vec2::ZERO;
+                    }
+                    if Some(t.id) == self.look_id {
+                        self.look_id = None;
+                    }
+                    if Some(t.id) == self.sprint_id {
+                        self.sprint_id = None;
+                    }
+                }
+            }
+        }
+        let mut mv = V2::new(0.0, 0.0);
+        if self.joy_vec.length() > 0.15 {
+            mv = V2::new(self.joy_vec.x, -self.joy_vec.y);
+        }
+        cs.sprint = self.sprint_id.is_some();
+
+        // keyboard
+        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+            mv.y += 1.0;
+        }
+        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+            mv.y -= 1.0;
+        }
+        if is_key_down(KeyCode::A) {
+            mv.x -= 1.0;
+        }
+        if is_key_down(KeyCode::D) {
+            mv.x += 1.0;
+        }
+        if is_key_down(KeyCode::Left) {
+            cs.look -= 2.0 * dt * sens;
+        }
+        if is_key_down(KeyCode::Right) {
+            cs.look += 2.0 * dt * sens;
+        }
+        if is_key_down(KeyCode::LeftShift) {
+            cs.sprint = true;
+        }
+        cs.interact |= is_key_pressed(KeyCode::E);
+        cs.attack |= is_key_pressed(KeyCode::Space);
+        cs.flashlight |= is_key_pressed(KeyCode::F);
+        cs.inventory |= is_key_pressed(KeyCode::I);
+        cs.scanner |= is_key_pressed(KeyCode::Tab);
+        cs.equipment |= is_key_pressed(KeyCode::G);
+        cs.pause |= is_key_pressed(KeyCode::Escape);
+        cs.mv = mv;
+
+        // mouse (desktop)
+        if ts.is_empty() {
+            let (mx, my) = mouse_position();
+            let mp = vec2(mx, my);
+            if is_mouse_button_pressed(MouseButton::Left) {
+                if let Some(b) = hit(&lay, mp) {
+                    Self::apply_button(&mut cs, b);
+                    self.mouse_last = None;
+                } else {
+                    self.mouse_last = Some(mp);
+                }
+            } else if is_mouse_button_down(MouseButton::Left) {
+                if let Some(l) = self.mouse_last {
+                    cs.look += (mp.x - l.x) * 0.004 * sens;
+                    self.mouse_last = Some(mp);
+                }
+            } else {
+                self.mouse_last = None;
+            }
+        }
+        cs
+    }
+
+    pub fn draw(&self, scale: f32) {
+        if !self.touch_mode {
+            return;
+        }
+        let s = u() * scale;
+        let base = if self.joy_id.is_some() { self.joy_origin } else { vec2(95.0 * s, screen_height() - 95.0 * s) };
+        let a = if self.joy_id.is_some() { 0.45 } else { 0.2 };
+        draw_circle(base.x, base.y, 60.0 * s, Color::new(1.0, 1.0, 1.0, a * 0.4));
+        draw_circle_lines(base.x, base.y, 60.0 * s, 2.0, Color::new(1.0, 1.0, 1.0, a + 0.1));
+        let knob = base + self.joy_vec * (60.0 * s);
+        draw_circle(knob.x, knob.y, 24.0 * s, Color::new(0.25, 0.9, 1.0, a + 0.2));
+        for b in layout(scale) {
+            let active = b.b == B::Sprint && self.sprint_id.is_some();
+            let fill = if active { Color::new(0.25, 0.9, 1.0, 0.5) } else { Color::new(0.0, 0.0, 0.0, 0.35) };
+            draw_circle(b.c.x, b.c.y, b.r, fill);
+            draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, c_accent());
+            text_c(b.label, b.c.x, b.c.y, (b.r * 0.55).min(u() * 15.0), WHITE);
+        }
+    }
+}

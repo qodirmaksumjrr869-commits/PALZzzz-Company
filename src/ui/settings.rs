@@ -1,0 +1,118 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub master: f32,
+    pub music: f32,
+    pub sfx: f32,
+    /// 0 rendah, 1 sedang, 2 tinggi
+    pub quality: u8,
+    pub render_scale: f32,
+    pub sensitivity: f32,
+    /// 0 Indonesia, 1 English
+    pub language: u8,
+    pub control_scale: f32,
+    pub last_addr: String,
+    pub name: String,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            master: 0.8,
+            music: 0.5,
+            sfx: 0.8,
+            quality: 1,
+            render_scale: 0.7,
+            sensitivity: 1.0,
+            language: 0,
+            control_scale: 1.0,
+            last_addr: String::new(),
+            name: "Pilot".to_string(),
+        }
+    }
+}
+
+impl Settings {
+    /// jumlah kolom raycasting (makin sedikit = makin ringan untuk HP lawas)
+    pub fn columns(&self) -> usize {
+        (80.0 + 240.0 * self.render_scale.clamp(0.2, 1.0)) as usize
+    }
+    pub fn particle_count(&self) -> usize {
+        match self.quality {
+            0 => 0,
+            1 => 40,
+            _ => 90,
+        }
+    }
+}
+
+pub fn tr(lang: u8, id: &'static str, en: &'static str) -> &'static str {
+    if lang == 0 {
+        id
+    } else {
+        en
+    }
+}
+
+fn stepper(label: &str, value_text: &str, x: f32, y: f32, w: f32, tap: Option<Vec2>) -> i32 {
+    let h = u() * 28.0;
+    draw_text(label, x, y + h * 0.7, u() * 17.0, WHITE);
+    let bw = u() * 34.0;
+    let vx = x + w * 0.5;
+    let mut r = 0;
+    if button(Rect::new(vx, y, bw, h), "-", tap, true) {
+        r = -1;
+    }
+    text_c(value_text, vx + bw + (w * 0.5 - 2.0 * bw) * 0.5, y + h * 0.5, u() * 16.0, c_accent());
+    if button(Rect::new(x + w - bw, y, bw, h), "+", tap, true) {
+        r = 1;
+    }
+    r
+}
+
+fn adj(v: &mut f32, d: i32, step: f32, lo: f32, hi: f32) {
+    if d != 0 {
+        *v = (*v + step * d as f32).clamp(lo, hi);
+    }
+}
+
+/// Menggambar layar pengaturan. Mengembalikan true jika tombol Kembali ditekan.
+pub fn draw(s: &mut Settings, tap: Option<Vec2>) -> bool {
+    let (area, closed) = frame(tr(s.language, "PENGATURAN", "SETTINGS"), tap);
+    let colw = area.w * 0.48;
+    let rh = u() * 36.0;
+    let x1 = area.x;
+    let x2 = area.x + area.w * 0.52;
+    let y0 = area.y + u() * 4.0;
+    let pct = |v: f32| format!("{}%", (v * 100.0).round() as i32);
+
+    let d = stepper("Master Volume", &pct(s.master), x1, y0, colw, tap);
+    adj(&mut s.master, d, 0.1, 0.0, 1.0);
+    let d = stepper("Music Volume", &pct(s.music), x1, y0 + rh, colw, tap);
+    adj(&mut s.music, d, 0.1, 0.0, 1.0);
+    let d = stepper("Sound Effects", &pct(s.sfx), x1, y0 + rh * 2.0, colw, tap);
+    adj(&mut s.sfx, d, 0.1, 0.0, 1.0);
+    let qn = ["Rendah", "Sedang", "Tinggi"][s.quality.min(2) as usize];
+    let d = stepper("Kualitas Grafis", qn, x1, y0 + rh * 3.0, colw, tap);
+    if d != 0 {
+        s.quality = (s.quality as i32 + d).clamp(0, 2) as u8;
+    }
+    let d = stepper("Render Scale", &pct(s.render_scale), x2, y0, colw, tap);
+    adj(&mut s.render_scale, d, 0.1, 0.2, 1.0);
+    let d = stepper("Sensitivitas", &format!("{:.1}x", s.sensitivity), x2, y0 + rh, colw, tap);
+    adj(&mut s.sensitivity, d, 0.1, 0.3, 3.0);
+    let d = stepper("Bahasa", if s.language == 0 { "Indonesia" } else { "English" }, x2, y0 + rh * 2.0, colw, tap);
+    if d != 0 {
+        s.language = if s.language == 0 { 1 } else { 0 };
+    }
+    let d = stepper("Ukuran Kontrol", &format!("{:.1}x", s.control_scale), x2, y0 + rh * 3.0, colw, tap);
+    adj(&mut s.control_scale, d, 0.1, 0.6, 1.6);
+
+    let note = "Kontrol sentuh: joystick kiri, geser area kanan untuk melihat. Keyboard: WASD, panah, E aksi, Spasi serang, Shift lari, F senter, I tas, Tab scanner, G equipment, Esc jeda.";
+    draw_text(&crate::common::clip(note, 120), area.x, y0 + rh * 4.6, u() * 12.0, c_dim());
+    let back = Rect::new(area.x + area.w * 0.5 - u() * 70.0, area.y + area.h - u() * 36.0, u() * 140.0, u() * 32.0);
+    closed || button(back, tr(s.language, "KEMBALI", "BACK"), tap, true)
+}
