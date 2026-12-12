@@ -123,8 +123,20 @@ jobs:
             echo "===== 40 BARIS TERAKHIR LOGCAT (biasanya hanya noise sistem) ====="
             tail -n 40 test-result/logcat.txt | cut -c1-200
             {
-              echo "### crash buffer"; adb logcat -b crash -d | cut -c1-300 | tail -n 40
-              echo "### linker / panic / game"; grep -E "dlopen|UnsatisfiedLinkError|linker|cannot locate symbol|Fatal signal|SIGSEGV|SIGABRT|panicked|miniquad|macroquad|OpenSL|EGL|libEGL|GLES|$PKG" test-result/logcat.txt | grep -v -E "netd|memtrack|ConnectivityService|DnsManager|BroadcastQueue" | cut -c1-300 | tail -n 60
+              echo "### alasan lengkap UnsatisfiedLinkError"
+              grep -o "UnsatisfiedLinkError.*" test-result/logcat.txt | head -n 1 | tail -c 1200
+              echo "### isi lib di APK"
+              unzip -l "$APK" | grep -E "lib/|\.so"
+              echo "### dependensi (NEEDED) lib x86_64"
+              rm -rf libchk && mkdir -p libchk/dev && unzip -o -q "$APK" "lib/x86_64/*" -d libchk
+              for f in libchk/lib/x86_64/*.so; do echo "== $f"; readelf -d "$f" | grep -E "NEEDED|SONAME"; done
+              echo "### simbol yang dibutuhkan lib tapi TIDAK ada di Android emulator (API 29)"
+              for l in libc libm libdl liblog libandroid libEGL libGLESv2 libOpenSLES libz; do adb pull /system/lib64/$l.so libchk/dev/ >/dev/null 2>&1; done
+              F=$(ls libchk/lib/x86_64/*.so | head -n 1)
+              readelf --dyn-syms -W "$F" | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep -v '^$' | sort -u > libchk/und.txt
+              for f in libchk/dev/*.so; do readelf --dyn-syms -W "$f" | awk '$7!="UND"{print $8}' | sed 's/@.*//'; done | sort -u > libchk/have.txt
+              comm -23 libchk/und.txt libchk/have.txt | head -n 40
+              echo "### crash buffer"; adb logcat -b crash -d | cut -c1-200 | head -n 8
             } > test-result/penyebab.txt
             echo "===== PENYEBAB CRASH (BACA INI) ====="
             cat test-result/penyebab.txt
