@@ -36,9 +36,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// jumlah kolom raycasting (makin sedikit = makin ringan untuk HP lawas)
-    pub fn columns(&self) -> usize {
-        (80.0 + 240.0 * self.render_scale.clamp(0.2, 1.0)) as usize
+    /// tinggi gambar 3D dalam piksel (makin kecil = makin ringan dan makin terasa pixel art)
+    pub fn render_height(&self) -> usize {
+        let h = 180.0 + 240.0 * self.render_scale.clamp(0.2, 1.0);
+        (if self.quality == 0 { h * 0.8 } else { h }) as usize
     }
     pub fn particle_count(&self) -> usize {
         match self.quality {

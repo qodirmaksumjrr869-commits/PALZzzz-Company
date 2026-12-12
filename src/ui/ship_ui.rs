@@ -1,9 +1,6 @@
 //! Panel terminal di dalam pesawat: cockpit, storage, pengolahan, misi/kontrak, upgrade, istirahat.
 use super::*;
 use crate::common::{clip, dur_text, fmt_cr};
-use crate::crafting::cooking::stage_name;
-use crate::crafting::processing::{max_jobs, missing_machine, production_cost};
-use crate::crafting::recipes::{needs_lab, RECIPES};
 use crate::economy::contracts::Status;
 use crate::economy::inventory::{stack_count, Category, ALL_ITEMS};
 use crate::missions::mission::MStatus;
@@ -89,64 +86,6 @@ pub fn storage(ps: &mut PanelState, w: &World, me: u32, tap: Option<Vec2>) -> Pa
     }
     if let Some(i) = rows(area, &list, &mut ps.page, 5, tap) {
         out.cmds.push(cmds[i].clone());
-    }
-    out
-}
-
-pub fn processing(ps: &mut PanelState, w: &World, tap: Option<Vec2>) -> PanelOut {
-    let mut out = PanelOut::default();
-    let (area, closed) = frame(if ps.lab_only { "LABORATORY" } else { "FOOD PROCESSING ROOM" }, tap);
-    out.close = closed;
-    let ship = &w.company.ship;
-    let area = tabs(area, &["Resep", "Antrian"], &mut ps.tab, tap);
-    draw_text(
-        &format!("Antrian {}/{} | {} | Kecepatan x{:.2}", w.company.jobs.len(), max_jobs(ship), fmt_cr(w.company.credits), ship.speed_mult()),
-        area.x,
-        area.y + u() * 12.0,
-        u() * 14.0,
-        WHITE,
-    );
-    let area = Rect::new(area.x, area.y + u() * 18.0, area.w, area.h - u() * 18.0);
-    let mut list = Vec::new();
-    let mut idx = Vec::new();
-    if ps.tab == 0 {
-        for (i, r) in RECIPES.iter().enumerate() {
-            if ps.lab_only && !needs_lab(r) {
-                continue;
-            }
-            let ing: Vec<String> = r.inputs.iter().map(|(k, q)| format!("{}x {}", q, k.def().name)).collect();
-            let missing = missing_machine(ship, i);
-            let has_all = r.inputs.iter().all(|(k, q)| stack_count(&ship.storage, *k) >= *q);
-            let cost = production_cost(ship, i);
-            let sub = match missing {
-                Some(m) => format!("[Butuh mesin: {}] {}", m.def().name, ing.join(" + ")),
-                None => format!("{} | {:.0}s | biaya {}", ing.join(" + "), r.time, fmt_cr(cost)),
-            };
-            list.push(Row {
-                title: format!("{}  (jual ~{})", r.product.def().name, fmt_cr(r.product.def().sell)),
-                sub,
-                action: "Produksi".to_string(),
-                enabled: missing.is_none() && has_all && w.company.credits >= cost && w.company.jobs.len() < max_jobs(ship),
-            });
-            idx.push(i);
-        }
-        if let Some(i) = rows(area, &list, &mut ps.page, 5, tap) {
-            out.cmds.push(Cmd::StartJob(idx[i]));
-        }
-    } else {
-        for j in &w.company.jobs {
-            let frac = j.elapsed / j.total.max(0.01);
-            list.push(Row {
-                title: format!("{}  {}%", RECIPES[j.recipe].product.def().name, (frac * 100.0) as i32),
-                sub: format!("Tahap: {}", stage_name(frac)),
-                action: String::new(),
-                enabled: false,
-            });
-        }
-        if list.is_empty() {
-            draw_text("Tidak ada produksi berjalan.", area.x + u() * 6.0, area.y + u() * 30.0, u() * 16.0, c_dim());
-        }
-        let _ = rows(area, &list, &mut ps.page, 5, tap);
     }
     out
 }

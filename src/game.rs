@@ -1,16 +1,18 @@
 //! Perekat: menu -> permainan, kontrol, render, panel, jaringan, audio.
 use crate::aliens::AiState;
 use crate::common::{seed_now, V2};
+use crate::economy::inventory::{Category, ItemKind};
 use crate::engine::audio::{Audio, Sfx};
 use crate::engine::camera::Camera;
 use crate::engine::particles::Particles;
-use crate::engine::renderer::{render, SpriteDraw};
+use crate::engine::models;
+use crate::engine::renderer::{Renderer, SpriteDraw};
 use crate::multiplayer::client::{Client, Conn};
 use crate::multiplayer::lan::LanScanner;
 use crate::multiplayer::network::local_ip;
 use crate::multiplayer::protocol::PORT;
 use crate::multiplayer::server::Server;
-use crate::planets::{self, Location, Map};
+use crate::planets::{self, Location, Map, PlanetId};
 use crate::player::equipment::effects;
 use crate::player::interaction::{self, Target};
 use crate::player::movement;
@@ -19,7 +21,7 @@ use crate::ui::hud::{self, HudInfo};
 use crate::ui::main_menu::{self, MenuAction, MenuScene, MenuState};
 use crate::ui::mobile_controls::{ControlState, Controls};
 use crate::ui::settings::{self, Settings};
-use crate::ui::{self, inventory_ui, marketplace_ui, ship_ui, Panel, PanelState};
+use crate::ui::{self, inventory_ui, kitchen_ui, marketplace_ui, ship_ui, Panel, PanelState};
 use crate::world::{Cmd, Event, World};
 use macroquad::prelude::*;
 
@@ -58,20 +60,18 @@ pub struct Game {
     step_timer: f32,
     growl_timer: f32,
     warn_timer: f32,
+    renderer: Renderer,
 }
 
-fn station_look(c: char) -> (u8, [u8; 3]) {
-    match c {
-        'C' => (6, [80, 160, 255]),
-        'G' => (7, [160, 160, 180]),
-        'F' => (6, [255, 150, 60]),
-        'B' => (6, [180, 90, 255]),
-        'K' => (6, [255, 220, 80]),
-        'M' => (6, [120, 255, 120]),
-        'E' => (7, [200, 120, 80]),
-        'U' => (6, [255, 100, 160]),
-        'R' => (7, [100, 200, 140]),
-        _ => (7, [80, 255, 120]),
+/// Model untuk barang yang tergeletak.
+fn item_look(k: ItemKind) -> (u8, f32) {
+    use crate::economy::inventory::ItemKind as K;
+    match (k, k.def().cat) {
+        (K::MedKit, _) => (models::S_MEDKIT, 0.4),
+        (K::OxygenCanister, _) => (models::S_CANISTER, 0.45),
+        (_, Category::Minerals) => (models::S_CRYSTAL, 0.55),
+        (_, Category::Materials) | (_, Category::Food) => (models::S_JAR, 0.45),
+        _ => (models::S_CRATE, 0.45),
     }
 }
 
@@ -107,6 +107,7 @@ impl Game {
             step_timer: 0.0,
             growl_timer: 0.0,
             warn_timer: 0.0,
+            renderer: Renderer::new(),
         };
         g.refresh_slots();
         g
@@ -210,6 +211,7 @@ impl Game {
 
     // ------------------------------------------------------------------ menu
     fn menu_frame(&mut self, tap: Option<Vec2>) {
+        self.draw_menu_world();
         if let Some(a) = main_menu::draw(&mut self.menu, &mut self.settings, tap) {
             self.handle_menu(a);
         }
@@ -253,6 +255,13 @@ impl Game {
                         w.add_player(&name);
                     }
                     let id = w.players[0].id;
+                    // tata letak peta bisa berubah antar versi: jangan muncul di dalam dinding
+                    let map = w.location_map();
+                    for p in w.players.iter_mut() {
+                        if crate::engine::collision::blocked(&map, p.pos, 0.22) {
+                            p.pos = if w.location == Location::Ship { crate::world::SHIP_SPAWN } else { map.spawn };
+                        }
+                    }
                     w.started = true;
                     w.events.clear();
                     self.start_game(w, id, Role::Single);
@@ -552,6 +561,16 @@ impl Game {
         }
     }
 
+    /// Latar menu: pemandangan Mars 3D yang berputar pelan.
+    fn draw_menu_world(&mut self) {
+        let planet = PlanetId::Mars;
+        let map = planet.map();
+        let cam = Camera { pos: map.spawn + V2::new(2.0, 0.0), angle: -0.5 + (self.time * 0.07).sin() * 0.6 };
+        let sp = [SpriteDraw { pos: cam.pos + V2::from_angle(-0.25) * 4.2, shape: 1, color: [190, 80, 50], eye: [255, 220, 60], size: 0.85, lift: 0.0, yaw: -0.25 + std::f32::consts::PI }];
+        let height = self.settings.render_height();
+        self.renderer.render(&map, &cam, &planet.def().atm, &sp, false, 8.0, self.time, height, false);
+    }
+
     fn draw_scene(&mut self, pi: usize, fx: &crate::player::equipment::Effects) {
         let me = &self.world.players[pi];
         let cam = Camera { pos: me.pos, angle: me.angle };
@@ -559,13 +578,11 @@ impl Game {
             Location::Ship => planets::ship::atmosphere(),
             Location::Planet(p) => p.def().atm,
         };
+        let face = |from: V2, to: V2| (to.y - from.y).atan2(to.x - from.x);
         let mut sprites: Vec<SpriteDraw> = Vec::new();
-        for (c, pos) in &self.map.stations {
-            let (shape, color) = station_look(*c);
-            sprites.push(SpriteDraw { pos: *pos, shape, color, eye: [120, 255, 200], size: 0.8, lift: 0.0 });
-        }
         for g in &self.world.ground {
-            sprites.push(SpriteDraw { pos: g.pos, shape: 5, color: g.kind.def().rarity.color(), eye: [255, 255, 255], size: 0.35, lift: 0.0 });
+            let (shape, size) = item_look(g.kind);
+            sprites.push(SpriteDraw { pos: g.pos, shape, color: g.kind.def().rarity.color(), eye: [255, 255, 255], size, lift: 0.0, yaw: g.id as f32 * 1.3 });
         }
         for a in &self.world.aliens {
             if a.hidden || a.state == AiState::Dead {
@@ -574,15 +591,27 @@ impl Game {
             let s = a.species();
             let color = if a.stun > 0.0 { [120, 160, 255] } else { s.color };
             let lift = if s.shape == 4 { 0.15 } else { 0.0 };
-            sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift });
+            // hadap ke pemain terdekat saat waspada, selain itu ke arah jalannya
+            let goal = match a.state {
+                AiState::Detect | AiState::Chase | AiState::Attack | AiState::Investigate => {
+                    self.world.players.iter().map(|p| p.pos).min_by(|x, y| x.dist(a.pos).total_cmp(&y.dist(a.pos))).unwrap_or(me.pos)
+                }
+                AiState::Retreat => a.pos + (a.pos - me.pos),
+                AiState::Patrol => a.target,
+                _ => a.pos + V2::from_angle(a.id as f32 * 2.4),
+            };
+            sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift, yaw: face(a.pos, goal) });
         }
         for p in &self.world.players {
             if p.id != self.my_id && p.alive {
-                sprites.push(SpriteDraw { pos: p.pos, shape: 8, color: [80, 200, 255], eye: [255, 255, 255], size: 0.7, lift: 0.0 });
+                let color = [[196, 150, 40], [60, 130, 130], [150, 70, 50], [110, 130, 70]][(p.id % 4) as usize];
+                sprites.push(SpriteDraw { pos: p.pos, shape: 8, color, eye: [255, 255, 255], size: 0.7, lift: 0.0, yaw: p.angle });
             }
         }
         let torch = me.flashlight && me.alive;
-        render(&self.map, &cam, &atm, &mut sprites, torch, fx.light, self.time, self.settings.columns());
+        let height = self.settings.render_height();
+        let alive = me.alive;
+        self.renderer.render(&self.map, &cam, &atm, &sprites, torch, fx.light, self.time, height, alive);
     }
 
     fn draw_panels(&mut self, tap: Option<Vec2>) {
@@ -601,10 +630,10 @@ impl Game {
             let ps = &mut self.panel;
             match ps.panel {
                 Panel::Inventory => inventory_ui::draw(ps, &self.world, id, tap),
-                Panel::Market => marketplace_ui::draw(ps, &self.world, id, tap),
+                Panel::Market => marketplace_ui::draw(ps, &self.world, id, &mut self.renderer, self.time, tap),
                 Panel::Cockpit => ship_ui::cockpit(ps, &self.world, tap),
                 Panel::Storage => ship_ui::storage(ps, &self.world, id, tap),
-                Panel::Processing => ship_ui::processing(ps, &self.world, tap),
+                Panel::Processing => kitchen_ui::draw(ps, &self.world, &mut self.renderer, self.time, tap),
                 Panel::Missions => ship_ui::missions(ps, &self.world, tap),
                 Panel::Upgrades => ship_ui::upgrades(ps, &self.world, tap),
                 Panel::Rest => ship_ui::rest(&self.world, can_save, tap),

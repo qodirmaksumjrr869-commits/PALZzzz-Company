@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! PALZzzyy Company - Space Horror pseudo-3D (raycasting) ditulis dengan Rust + Macroquad.
+//! PALZzzyy Company - Space Horror 3D bertekstur pixel art ditulis dengan Rust + Macroquad.
 mod aliens;
 mod common;
 mod crafting;

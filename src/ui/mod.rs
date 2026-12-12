@@ -1,6 +1,8 @@
-//! UI immediate-mode bertema futuristik (pixel art). Semua ukuran relatif terhadap tinggi layar.
+//! UI immediate-mode bertema terminal industri oranye. Semua ukuran relatif terhadap tinggi layar.
 pub mod hud;
+pub mod icons;
 pub mod inventory_ui;
+pub mod kitchen_ui;
 pub mod main_menu;
 pub mod marketplace_ui;
 pub mod mobile_controls;
@@ -16,13 +18,13 @@ pub fn u() -> f32 {
 }
 
 pub fn c_bg() -> Color {
-    Color::new(0.03, 0.06, 0.11, 0.95)
+    Color::new(0.07, 0.04, 0.03, 0.95)
 }
 pub fn c_accent() -> Color {
-    Color::new(0.25, 0.9, 1.0, 1.0)
+    Color::new(1.0, 0.56, 0.16, 1.0)
 }
 pub fn c_dim() -> Color {
-    Color::new(0.55, 0.65, 0.75, 1.0)
+    Color::new(0.74, 0.66, 0.58, 1.0)
 }
 pub fn c_warn() -> Color {
     Color::new(1.0, 0.45, 0.35, 1.0)
@@ -47,19 +49,38 @@ pub fn text_c(text: &str, cx: f32, cy: f32, size: f32, color: Color) {
     draw_text(text, cx - d.width * 0.5, cy + d.height * 0.5, size, color);
 }
 
+/// Potong teks (dengan "..") sampai lebarnya muat.
+pub fn fit(text: &str, size: f32, max_w: f32) -> String {
+    let wide = |s: &str| measure_text(s, None, size as u16, 1.0).width > max_w;
+    if !wide(text) {
+        return text.to_string();
+    }
+    let mut s = text.to_string();
+    while !s.is_empty() && wide(&format!("{}..", s)) {
+        s.pop();
+    }
+    format!("{}..", s)
+}
+
 pub fn button(r: Rect, label: &str, tap: Option<Vec2>, enabled: bool) -> bool {
     let hover = tap.map_or(false, |p| r.contains(p));
     let fill = if !enabled {
-        Color::new(0.08, 0.1, 0.14, 0.9)
+        Color::new(0.12, 0.09, 0.08, 0.9)
     } else if hover {
-        Color::new(0.1, 0.35, 0.45, 1.0)
+        Color::new(0.5, 0.24, 0.05, 1.0)
     } else {
-        Color::new(0.06, 0.14, 0.22, 0.95)
+        Color::new(0.2, 0.09, 0.04, 0.95)
     };
     draw_rectangle(r.x, r.y, r.w, r.h, fill);
-    let border = if enabled { c_accent() } else { Color::new(0.3, 0.35, 0.4, 1.0) };
+    let border = if enabled { c_accent() } else { Color::new(0.38, 0.3, 0.26, 1.0) };
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, border);
-    let size = (r.h * 0.5).min(u() * 20.0);
+    let mut size = (r.h * 0.5).min(u() * 20.0);
+    // kecilkan teks agar tidak keluar dari tombol
+    let w = measure_text(label, None, size as u16, 1.0).width;
+    let max = r.w - 8.0;
+    if w > max {
+        size *= max / w;
+    }
     let col = if enabled { WHITE } else { c_dim() };
     text_c(label, r.x + r.w * 0.5, r.y + r.h * 0.5, size, col);
     enabled && hover
@@ -124,7 +145,7 @@ pub fn rows(area: Rect, list: &[Row], page: &mut usize, per_page: usize, tap: Op
         }
         let row = &list[i];
         let y = area.y + k as f32 * row_h;
-        let bg = if k % 2 == 0 { Color::new(0.08, 0.12, 0.18, 0.9) } else { Color::new(0.05, 0.09, 0.14, 0.9) };
+        let bg = if k % 2 == 0 { Color::new(0.17, 0.1, 0.07, 0.9) } else { Color::new(0.11, 0.06, 0.04, 0.9) };
         draw_rectangle(area.x, y, area.w, row_h - 2.0, bg);
         let bw = area.w * 0.2;
         draw_text(&crate::common::clip(&row.title, 46), area.x + u() * 6.0, y + row_h * 0.42, (row_h * 0.38).min(u() * 17.0), WHITE);
@@ -134,16 +155,20 @@ pub fn rows(area: Rect, list: &[Row], page: &mut usize, per_page: usize, tap: Op
             pressed = Some(i);
         }
     }
-    let ny = area.y + area.h - nav_h;
+    pager(Rect::new(area.x, area.y + area.h - nav_h, area.w, nav_h), page, pages, tap);
+    pressed
+}
+
+/// Tombol halaman sebelumnya / berikutnya.
+pub fn pager(r: Rect, page: &mut usize, pages: usize, tap: Option<Vec2>) {
     let bw = u() * 50.0;
-    if button(Rect::new(area.x, ny, bw, nav_h), "<", tap, *page > 0) {
+    if button(Rect::new(r.x, r.y, bw, r.h), "<", tap, *page > 0) {
         *page -= 1;
     }
-    if button(Rect::new(area.x + area.w - bw, ny, bw, nav_h), ">", tap, *page + 1 < pages) {
+    if button(Rect::new(r.x + r.w - bw, r.y, bw, r.h), ">", tap, *page + 1 < pages) {
         *page += 1;
     }
-    text_c(&format!("{}/{}", *page + 1, pages), area.x + area.w * 0.5, ny + nav_h * 0.5, u() * 15.0, c_dim());
-    pressed
+    text_c(&format!("{}/{}", *page + 1, pages), r.x + r.w * 0.5, r.y + r.h * 0.5, u() * 15.0, c_dim());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

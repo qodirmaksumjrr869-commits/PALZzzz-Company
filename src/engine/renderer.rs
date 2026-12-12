@@ -1,15 +1,17 @@
-//! Renderer PALZzzyy Company v4: dunia raycasting halus (gradasi mesh, bukan blok pixel) dengan
-//! planet luar ruangan, serta alien/monster/benda 3D (bagian elipsoid & kotak berbayang, dianimasikan,
-//! diproyeksikan dengan oklusi dinding). Semua prosedural: tidak butuh file model/tekstur.
+//! Renderer PALZzzyy Company v5: dunia 3D low-poly bertekstur pixel art yang dirender pada
+//! resolusi rendah (CPU, z-buffer) lalu diperbesar. Lapangan terbuka berbukit, kompleks industri,
+//! interior pesawat, dan makhluk 3D. Semua prosedural.
 use super::camera::{Camera, FOV_T};
-use super::lighting::{brightness, fog_factor, rgb, shade, Atmosphere};
-use super::raycasting::cast;
+use super::lighting::Atmosphere;
+use super::mesh::{add, dot, mul, sub, Builder, Tri, P3};
+use super::models::{self, glow, mat, tint};
+use super::raster::*;
 use crate::common::V2;
 use crate::planets::Map;
 use macroquad::prelude::*;
 use std::f32::consts::PI;
 
-/// Sprite (monster / benda) yang dirender sebagai model 3D.
+/// Makhluk / benda yang dirender sebagai model 3D.
 #[derive(Clone, Copy)]
 pub struct SpriteDraw {
     pub pos: V2,
@@ -18,19 +20,14 @@ pub struct SpriteDraw {
     pub eye: [u8; 3],
     pub size: f32,
     pub lift: f32,
+    /// arah hadap (radian, di bidang peta)
+    pub yaw: f32,
 }
 
-fn tint(c: [u8; 3], m: f32) -> [u8; 3] {
-    [
-        (c[0] as f32 * m).clamp(0.0, 255.0) as u8,
-        (c[1] as f32 * m).clamp(0.0, 255.0) as u8,
-        (c[2] as f32 * m).clamp(0.0, 255.0) as u8,
-    ]
-}
-
-fn fr(x: f32) -> f32 {
-    x - x.floor()
-}
+const CHUNK: usize = 6;
+const MAX_DIST: f32 = 34.0;
+const EYE: f32 = 0.66;
+const SHIP_H: f32 = 2.1;
 
 fn hash2(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393).wrapping_add((y as u32).wrapping_mul(668_265_263));
@@ -38,70 +35,21 @@ fn hash2(x: i32, y: i32) -> f32 {
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
 
-/// Tekstur dinding prosedural. Mengembalikan (pengali cahaya, bendera): 0 biasa, 1 lampu cyan, 2 garis bahaya oranye.
-fn wall_tex(kind: usize, u: f32, v: f32, seed: i32) -> (f32, u8) {
-    match kind {
-        0 => {
-            // panel logam berpaku keling + lampu status
-            let pu = fr(u * 2.0);
-            let pv = fr(v * 2.0);
-            if pu < 0.05 || pu > 0.95 || pv < 0.04 || pv > 0.96 {
-                return (0.5, 0);
-            }
-            let ru = pu.min(1.0 - pu);
-            let rv = pv.min(1.0 - pv);
-            if ru > 0.08 && ru < 0.14 && rv > 0.07 && rv < 0.13 {
-                return (1.35, 0);
-            }
-            let pid = (u * 2.0).floor() as i32;
-            if v < 0.5 && pv > 0.40 && pv < 0.47 && pu > 0.25 && pu < 0.75 && hash2(seed, pid) > 0.72 {
-                return (1.0, 1);
-            }
-            let g = hash2((u * 16.0) as i32 + seed, (v * 16.0) as i32);
-            if g < 0.12 {
-                (0.78, 0)
-            } else {
-                (0.95 + 0.1 * g, 0)
-            }
-        }
-        1 => {
-            // panel dengan garis bahaya di bagian bawah
-            if v > 0.80 {
-                let s = fr((u + v) * 10.0);
-                if s < 0.5 {
-                    return (1.0, 2);
-                }
-                return (0.4, 0);
-            }
-            if fr(u * 4.0) < 0.05 {
-                return (0.55, 0);
-            }
-            (0.9 + 0.15 * hash2((u * 8.0) as i32, (v * 8.0) as i32 + seed), 0)
-        }
-        2 => {
-            // pipa horizontal bersilinder
-            let pv = fr(v * 3.0);
-            if pv < 0.05 {
-                return (0.4, 0);
-            }
-            if fr(u * 4.0) < 0.04 {
-                return (0.5, 0);
-            }
-            (0.55 + 0.65 * (pv * PI).sin(), 0)
-        }
-        _ => {
-            // karat dan kotoran
-            let a = hash2((u * 12.0) as i32 + seed, (v * 10.0) as i32);
-            let mut m = 0.7 + 0.45 * a;
-            if hash2((u * 12.0) as i32, 99) > 0.75 && v > 0.3 {
-                m *= 0.75;
-            }
-            (m, 0)
-        }
-    }
+fn vnoise(x: f32, y: f32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (fx, fy) = (x - xi, y - yi);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let (ix, iy) = (xi as i32, yi as i32);
+    let a = hash2(ix, iy);
+    let b = hash2(ix + 1, iy);
+    let c = hash2(ix, iy + 1);
+    let d = hash2(ix + 1, iy + 1);
+    a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
 }
 
-// ======================= PLANET LUAR RUANGAN =======================
+fn fr(x: f32) -> f32 {
+    x - x.floor()
+}
 
 fn mixc(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
@@ -112,185 +60,434 @@ fn mixc(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     ]
 }
 
-fn vnoise(x: f32, y: f32) -> f32 {
-    let xi = x.floor();
-    let yi = y.floor();
-    let fx = x - xi;
-    let fy = y - yi;
-    let sx = fx * fx * (3.0 - 2.0 * fx);
-    let sy = fy * fy * (3.0 - 2.0 * fy);
-    let (ix, iy) = (xi as i32, yi as i32);
-    let a = hash2(ix, iy);
-    let b = hash2(ix + 1, iy);
-    let c = hash2(ix, iy + 1);
-    let d = hash2(ix + 1, iy + 1);
-    a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+/// Geometri statis satu peta, dikelompokkan per petak.
+pub struct Scene {
+    key: u64,
+    cw: usize,
+    chunks: Vec<Vec<Tri>>,
+    /// tinggi tanah di titik sudut sel
+    heights: Vec<f32>,
+    w: usize,
+    h: usize,
 }
 
-fn wrap_pi(a: f32) -> f32 {
-    (a + PI).rem_euclid(2.0 * PI) - PI
-}
+impl Scene {
+    pub fn ground(&self, x: f32, z: f32) -> f32 {
+        let x = x.clamp(0.0, self.w as f32 - 0.001);
+        let z = z.clamp(0.0, self.h as f32 - 0.001);
+        let (ix, iz) = (x as usize, z as usize);
+        let (fx, fz) = (x - ix as f32, z - iz as f32);
+        let s = self.w + 1;
+        let a = self.heights[iz * s + ix];
+        let b = self.heights[iz * s + ix + 1];
+        let c = self.heights[(iz + 1) * s + ix];
+        let d = self.heights[(iz + 1) * s + ix + 1];
+        (a + (b - a) * fx) * (1.0 - fz) + (c + (d - c) * fx) * fz
+    }
 
-/// Posisi x layar untuk objek langit pada azimut `a` (None bila jauh di luar pandangan).
-fn az_x(a: f32, cam_angle: f32, sw: f32) -> Option<f32> {
-    let d = wrap_pi(a - cam_angle);
-    if d.abs() > 1.3 {
-        None
-    } else {
-        Some(sw * 0.5 * (1.0 + d.tan() / FOV_T))
+    fn insert(&mut self, t: Tri) {
+        let x = ((t.p[0][0] + t.p[1][0] + t.p[2][0]) / 3.0).max(0.0) as usize;
+        let z = ((t.p[0][2] + t.p[1][2] + t.p[2][2]) / 3.0).max(0.0) as usize;
+        let i = (z / CHUNK).min((self.h - 1) / CHUNK) * self.cw + (x / CHUNK).min(self.cw - 1);
+        self.chunks[i].push(t);
     }
 }
 
-fn glow(x: f32, y: f32, r: f32, c: [u8; 3], a: f32) {
-    for k in 0..4 {
-        let rr = r * (1.0 + 1.6 * (3 - k) as f32);
-        draw_circle(x, y, rr, Color::from_rgba(c[0], c[1], c[2], (a * 255.0 / (1.0 + k as f32 * 0.6)) as u8));
+fn map_key(map: &Map, theme: u8) -> u64 {
+    let mut h = 1469598103934665603u64 ^ theme as u64;
+    for c in &map.cells {
+        h = (h ^ *c as u64).wrapping_mul(1099511628211);
     }
+    h ^ ((map.w as u64) << 32)
 }
 
-/// Tekstur formasi batuan / es per planet. (pengali, bendera) bendera: 1 cyan, 3 lava, 4 kristal.
-fn outdoor_tex(theme: u8, u: f32, v: f32, seed: i32) -> (f32, u8) {
-    let sd = seed as f32 * 0.37;
-    match theme {
-        1 => {
-            // Mars: lapisan sedimen
-            let band = vnoise(v * 14.0, sd);
-            let mut m = 0.7 + 0.6 * band;
-            if hash2((u * 10.0) as i32, seed) > 0.8 {
-                m *= 0.85;
+fn heights(map: &Map, outdoor: bool) -> Vec<f32> {
+    let s = map.w + 1;
+    let mut out = vec![0.0f32; s * (map.h + 1)];
+    if !outdoor {
+        return out;
+    }
+    for z in 0..=map.h {
+        for x in 0..=map.w {
+            let mut flat = false;
+            for (dx, dz) in [(-1i32, -1i32), (0, -1), (-1, 0), (0, 0)] {
+                let c = map.cell(x as i32 + dx, z as i32 + dz);
+                flat |= c == 2 || c == 3 || c == 5;
             }
-            (m, 0)
-        }
-        2 => {
-            // Venus: kolom basalt dengan retakan lava
-            let cu = fr(u * 5.0);
-            if cu < 0.06 || cu > 0.94 {
-                return (0.5, 0);
-            }
-            if v > 0.5 && (vnoise(u * 6.0 + sd, v * 3.0) - 0.5).abs() < 0.03 {
-                return (1.0, 3);
-            }
-            (0.65 + 0.3 * vnoise(u * 9.0 + sd, v * 6.0), 0)
-        }
-        3 => {
-            // Mercury: batu abu bergerigi dengan tonjolan
-            if fr(v * 5.0) < 0.05 {
-                return (0.55, 0);
-            }
-            (0.7 + 0.5 * vnoise(u * 10.0 + sd, v * 8.0), 0)
-        }
-        4 => {
-            // Titan: kerak organik berembun beku
-            if v < 0.15 {
-                return (1.3, 0);
-            }
-            (0.6 + 0.7 * vnoise(u * 6.0 + sd, v * 5.0), 0)
-        }
-        5 => {
-            // Neptune: es biru dengan titik bioluminesen
-            if hash2((u * 20.0) as i32 + seed, (v * 20.0) as i32) > 0.985 {
-                return (1.0, 1);
-            }
-            (0.7 + 0.5 * (0.5 + 0.5 * (u * 40.0 + v * 6.0 + sd).sin()), 0)
-        }
-        _ => {
-            // Uranus: kristal berfaset
-            let f = fr(u * 4.0 + v * 2.0);
-            let g = fr(u * 4.0 - v * 2.0);
-            if f < 0.04 || g < 0.04 {
-                return (0.45, 0);
-            }
-            if hash2((u * 24.0) as i32 + seed, (v * 24.0) as i32) > 0.97 {
-                return (1.0, 4);
-            }
-            if (f < 0.5) != (g < 0.5) {
-                (1.3, 0)
-            } else {
-                (0.7, 0)
-            }
+            let spawn_d = V2::new(x as f32, z as f32).dist(map.spawn);
+            let k = ((spawn_d - 2.5) / 4.0).clamp(0.0, 1.0);
+            let n = vnoise(x as f32 * 0.17, z as f32 * 0.17) - 0.35;
+            out[z * s + x] = if flat { 0.0 } else { n * 1.1 * k + (vnoise(x as f32 * 0.6, z as f32 * 0.6) - 0.5) * 0.16 * k };
         }
     }
+    out
 }
 
-/// Permukaan tanah per planet. (pengali, bendera) bendera: 1 lava, 2 kolam metana, 3 kilau es, 4 bioluminesen.
-fn ground(theme: u8, wx: f32, wy: f32, time: f32) -> (f32, u8) {
-    let (ix, iy) = ((wx * 5.0).floor() as i32, (wy * 5.0).floor() as i32);
-    match theme {
-        1 => {
-            let n = vnoise(wx * 2.0, wy * 2.0) * 0.6 + vnoise(wx * 7.0, wy * 7.0) * 0.4;
-            let mut m = (0.65 + 0.7 * n) * (0.92 + 0.08 * (wx * 4.0 + (wy * 0.7).sin() * 2.0).sin());
-            if hash2(ix, iy) > 0.965 {
-                m *= 0.5;
-            }
-            (m, 0)
+/// Kelompokkan dinding beton yang menyatu agar tinggi satu gedung seragam.
+fn building_heights(map: &Map) -> Vec<f32> {
+    let mut out = vec![0.0f32; map.w * map.h];
+    for start in 0..map.cells.len() {
+        if map.cells[start] != 2 || out[start] > 0.0 {
+            continue;
         }
-        2 => {
-            let c = vnoise(wx * 1.3, wy * 1.3);
-            if (c - 0.5).abs() < 0.025 {
-                return (1.0, 1);
-            }
-            let n = vnoise(wx * 3.0, wy * 3.0);
-            let mut m = 0.5 + 0.6 * n;
-            if (c - 0.5).abs() < 0.07 {
-                m *= 1.25;
-            }
-            (m, 0)
-        }
-        3 => {
-            let mut m = 0.45 + 0.9 * vnoise(wx * 3.0, wy * 3.0);
-            let cx = (wx / 2.5).floor();
-            let cy = (wy / 2.5).floor();
-            if hash2(cx as i32, cy as i32) > 0.6 {
-                let dx = wx - (cx + 0.5) * 2.5;
-                let dy = wy - (cy + 0.5) * 2.5;
-                let d = (dx * dx + dy * dy).sqrt() / 0.9;
-                if d < 1.0 {
-                    m *= if d > 0.8 { 1.3 } else { 0.6 };
+        let height = 1.7 + hash2(start as i32, 71) * 2.6;
+        let mut stack = vec![start];
+        out[start] = height;
+        while let Some(i) = stack.pop() {
+            let (x, z) = ((i % map.w) as i32, (i / map.w) as i32);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx >= 0 && nz >= 0 && (nx as usize) < map.w && (nz as usize) < map.h {
+                    let j = nz as usize * map.w + nx as usize;
+                    if map.cells[j] == 2 && out[j] == 0.0 {
+                        out[j] = height;
+                        stack.push(j);
+                    }
                 }
             }
-            (m, 0)
         }
-        4 => {
-            if vnoise(wx * 0.8, wy * 0.8) > 0.62 {
-                return (1.0, 2);
-            }
-            (0.7 + 0.5 * vnoise(wx * 4.0, wy * 4.0), 0)
+    }
+    out
+}
+
+/// Batu tak beraturan / kristal / kolom sesuai planet.
+fn rock(b: &mut Builder, theme: u8, cx: f32, cz: f32, y: f32, height: f32, col: [u8; 3], seed: i32) {
+    let m = mat(tint(col, 0.85 + 0.3 * hash2(seed, 5)), T_ROCK);
+    b.reset();
+    if theme == 6 || (theme == 5 && hash2(seed, 9) > 0.5) {
+        // kristal / duri es
+        b.tube([cx, y - 0.2, cz], [cx, y + height * 0.45, cz], 0.78, 0.6, 6, m, true);
+        for k in 0..3 {
+            let a = hash2(seed, k) * 2.0 * PI;
+            let top = [cx + a.cos() * 0.45, y + height * (0.8 + 0.5 * hash2(seed, k + 3)), cz + a.sin() * 0.45];
+            b.tube([cx + a.cos() * 0.15, y, cz + a.sin() * 0.15], top, 0.42, 0.0, 5, mat(tint(col, 1.3), T_STRIPE), false);
         }
-        5 => {
-            let mut m = 0.7 + 0.4 * vnoise(wx * 1.5, wy * 1.5);
-            if (vnoise(wx * 2.2, wy * 2.2) - 0.5).abs() < 0.02 {
-                m *= 0.4;
-            }
-            m *= 1.0 + 0.15 * (wx * 3.0 + wy * 2.0 + time * 0.5).sin();
-            if hash2(ix, iy) > 0.985 {
-                return (1.0, 4);
-            }
-            (m, 0)
+        return;
+    }
+    let n = 7;
+    let pt = |k: usize, ring: usize| -> P3 {
+        let k = k % n;
+        let a = k as f32 / n as f32 * 2.0 * PI + hash2(seed, 1) * 6.0;
+        let j = hash2(seed * 7 + k as i32, ring as i32 + 2);
+        let (rad, hy) = match ring {
+            0 => (0.86 + 0.14 * j, -0.3),
+            1 => (0.66 + 0.24 * j, height * (0.5 + 0.2 * j)),
+            _ => (0.28 + 0.2 * j, height * (0.82 + 0.3 * j)),
+        };
+        let rad = if theme == 2 { rad.min(0.74) } else { rad };
+        [cx + a.cos() * rad, y + hy, cz + a.sin() * rad]
+    };
+    let inside = [cx, y + height * 0.4, cz];
+    for k in 0..n {
+        let u = k as f32 * 0.6;
+        for r in 0..2 {
+            let q = [pt(k, r), pt(k + 1, r), pt(k + 1, r + 1), pt(k, r + 1)];
+            let (v0, v1) = (height - q[0][1] + y, height - q[3][1] + y);
+            b.tri_world([q[0], q[1], q[2]], [[u, v0], [u + 0.6, v0], [u + 0.6, v1]], m, Some(inside));
+            b.tri_world([q[0], q[2], q[3]], [[u, v0], [u + 0.6, v1], [u, v1]], m, Some(inside));
         }
-        _ => {
-            let mut m = 0.85 + 0.3 * vnoise(wx * 2.0, wy * 2.0);
-            if (vnoise(wx * 5.0, wy * 0.8) - 0.5).abs() < 0.02 {
-                m *= 0.7;
-            }
-            if hash2((wx * 6.0).floor() as i32, (wy * 6.0).floor() as i32) > 0.985 {
-                return (1.0, 3);
-            }
-            (m, 0)
+        let top = [cx, y + height * 1.02, cz];
+        b.tri_world([top, pt(k, 2), pt(k + 1, 2)], [[0.0, 0.0], [u, 0.6], [u + 0.6, 0.6]], m, Some(inside));
+    }
+}
+
+fn silo(b: &mut Builder, cx: f32, cz: f32, col: [u8; 3], seed: i32) {
+    b.reset();
+    let body = mat(col, T_METAL);
+    let rim = mat(tint(col, 0.55), T_METAL);
+    let h = 2.3 + hash2(seed, 3) * 0.9;
+    for (dx, dz) in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] {
+        b.tube([cx + dx, 0.0, cz + dz], [cx + dx, 0.9, cz + dz], 0.07, 0.07, 4, rim, false);
+    }
+    b.tube([cx, 0.45, cz], [cx, 0.85, cz], 0.12, 0.55, 10, rim, false);
+    b.tube([cx, 0.85, cz], [cx, h, cz], 0.55, 0.55, 10, body, false);
+    for y in [0.85f32, (h + 0.85) * 0.5, h] {
+        b.tube([cx, y - 0.05, cz], [cx, y + 0.05, cz], 0.6, 0.6, 10, rim, false);
+    }
+    b.tube([cx, h, cz], [cx, h + 0.3, cz], 0.55, 0.12, 10, body, true);
+}
+
+fn tree_or_pole(b: &mut Builder, theme: u8, cx: f32, cz: f32, y: f32, seed: i32) {
+    b.reset();
+    if hash2(seed, 21) > 0.6 {
+        // tiang listrik
+        let m = mat([74, 58, 46], T_WOOD);
+        b.tube([cx, y - 0.2, cz], [cx, y + 2.7, cz], 0.09, 0.07, 6, m, true);
+        for h in [2.5f32, 2.2] {
+            b.bx([cx, y + h, cz], [0.5, 0.035, 0.035], m);
+        }
+        for dx in [-0.45f32, 0.45] {
+            b.ell([cx + dx, y + 2.56, cz], [0.04, 0.06, 0.04], mat([120, 180, 170], T_FLAT));
+        }
+    } else {
+        let col = match theme {
+            4 => [104, 96, 56],
+            5 => [70, 96, 150],
+            6 => [80, 140, 140],
+            _ => [72, 52, 42],
+        };
+        let m = mat(col, T_WOOD);
+        let top = [cx + (hash2(seed, 2) - 0.5) * 0.5, y + 1.5 + hash2(seed, 3), cz];
+        b.tube([cx, y - 0.2, cz], top, 0.17, 0.05, 6, m, false);
+        for k in 0..4 {
+            let f = 0.4 + 0.15 * k as f32;
+            let from = add([cx, y, cz], mul(sub(top, [cx, y, cz]), f));
+            let a = hash2(seed, 10 + k) * 2.0 * PI;
+            let to = add(from, [a.cos() * 0.6, 0.35 + 0.2 * hash2(seed, k), a.sin() * 0.6]);
+            b.tube(from, to, 0.06, 0.0, 4, m, false);
         }
     }
 }
+
+/// Pesawat pendarat di belakang titik spawn (sel `X` = tabrakan).
+fn lander(b: &mut Builder, cx: f32, cz: f32) {
+    b.reset();
+    let hull = mat([150, 146, 136], T_METAL);
+    let rust = mat([158, 84, 42], T_METAL);
+    let dark = mat([54, 54, 60], T_METAL);
+    for (dx, dz) in [(-1.3f32, -1.3f32), (1.3, -1.3), (-1.3, 1.3), (1.3, 1.3)] {
+        b.tube([cx + dx * 1.15, 0.0, cz + dz * 1.15], [cx + dx * 0.7, 0.8, cz + dz * 0.7], 0.12, 0.16, 6, dark, false);
+        b.tube([cx + dx * 1.15, 0.0, cz + dz * 1.15], [cx + dx * 1.15, 0.1, cz + dz * 1.15], 0.3, 0.3, 8, dark, true);
+    }
+    b.bx([cx, 1.45, cz], [1.25, 0.75, 1.3], hull);
+    b.bx([cx, 2.33, cz], [0.95, 0.14, 1.0], rust);
+    b.bx([cx, 0.62, cz], [0.9, 0.09, 0.9], dark);
+    // pintu dan jendela menghadap spawn (+x)
+    b.bx([cx + 1.27, 1.25, cz], [0.02, 0.52, 0.42], dark);
+    b.bx([cx + 1.3, 1.25, cz], [0.01, 0.44, 0.34], mat([255, 190, 90], T_GRATE));
+    b.bx([cx + 1.28, 1.95, cz], [0.02, 0.09, 0.9], glow([255, 170, 70]));
+    b.bx([cx + 1.27, 0.76, cz], [0.03, 0.08, 0.55], mat([230, 180, 40], T_HAZARD));
+    b.tube([cx - 0.5, 2.45, cz - 0.4], [cx - 0.5, 3.7, cz - 0.4], 0.05, 0.03, 5, dark, false);
+    b.ell([cx - 0.5, 3.75, cz - 0.4], [0.09, 0.09, 0.09], glow([255, 60, 50]));
+    b.tube([cx - 1.25, 1.2, cz + 0.6], [cx - 1.7, 1.2, cz + 0.6], 0.3, 0.45, 9, dark, false);
+    b.tube([cx - 1.25, 1.2, cz - 0.6], [cx - 1.7, 1.2, cz - 0.6], 0.3, 0.45, 9, dark, false);
+}
+
+fn build_outdoor(map: &Map, atm: &Atmosphere, b: &mut Builder, hs: &[f32]) {
+    let theme = atm.theme;
+    let s = map.w + 1;
+    let hat = |x: i32, z: i32| hs[z.clamp(0, map.h as i32) as usize * s + x.clamp(0, map.w as i32) as usize];
+    let vlight = |b: &Builder, x: i32, z: i32| {
+        let n = super::mesh::norm([hat(x - 1, z) - hat(x + 1, z), 2.0, hat(x, z - 1) - hat(x, z + 1)]);
+        b.light(n)
+    };
+    let bh = building_heights(map);
+    let mut lx = Vec::new();
+    for z in 0..map.h as i32 {
+        for x in 0..map.w as i32 {
+            let seed = z * 977 + x;
+            // ---- tanah
+            let patch = vnoise(x as f32 * 0.21 + 9.0, z as f32 * 0.21);
+            let mut col = tint(atm.floor, 0.78 + 0.5 * patch);
+            let mut tex = T_SAND;
+            let mut emissive = false;
+            let rnd = hash2(x * 3 + 1, z * 5 + 2);
+            match theme {
+                2 if (vnoise(x as f32 * 0.3, z as f32 * 0.3) - 0.5).abs() < 0.035 => {
+                    col = [235, 96, 24];
+                    emissive = true;
+                }
+                3 if rnd > 0.9 => col = tint(col, 0.62),
+                4 if vnoise(x as f32 * 0.16, z as f32 * 0.16) > 0.64 => {
+                    col = [30, 36, 30];
+                    tex = T_FLAT;
+                }
+                5 if rnd > 0.965 => {
+                    col = [60, 220, 190];
+                    emissive = true;
+                }
+                6 => col = mixc(col, [205, 235, 238], 0.35 * patch),
+                _ => {}
+            }
+            let pt = |i: i32, k: i32| [i as f32, hat(i, k), k as f32];
+            let q = [pt(x, z), pt(x + 1, z), pt(x + 1, z + 1), pt(x, z + 1)];
+            let uv = |i: i32, k: i32| [i as f32 * 0.9, k as f32 * 0.9];
+            let uvs = [uv(x, z), uv(x + 1, z), uv(x + 1, z + 1), uv(x, z + 1)];
+            let ls = [vlight(b, x, z), vlight(b, x + 1, z), vlight(b, x + 1, z + 1), vlight(b, x, z + 1)];
+            let m = Mat { col, tex, emissive, outline: false };
+            for ids in [[0usize, 1, 2], [0, 2, 3]] {
+                b.reset();
+                b.tri_world([q[ids[0]], q[ids[1]], q[ids[2]]], [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]], m, None);
+                if let Some(t) = b.tris.last_mut() {
+                    t.l = [ls[ids[0]], ls[ids[1]], ls[ids[2]]];
+                }
+            }
+            // ---- rintangan
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let y = (hat(x, z) + hat(x + 1, z) + hat(x, z + 1) + hat(x + 1, z + 1)) * 0.25;
+            match map.cell(x, z) {
+                1 => {
+                    let edge = x.min(z).min(map.w as i32 - 1 - x).min(map.h as i32 - 1 - z);
+                    let height = if edge < 1 { 2.6 + 2.2 * hash2(seed, 4) } else if edge < 3 { 1.6 + 1.4 * hash2(seed, 4) } else { 0.7 + 1.1 * hash2(seed, 4) };
+                    rock(b, theme, cx, cz, y, height, atm.walls[0], seed);
+                }
+                2 => {
+                    let h = bh[z as usize * map.w + x as usize];
+                    let col = atm.walls[1];
+                    let mut faces = 1u8;
+                    for (bit, dx, dz) in [(4u8, -1i32, 0i32), (8, 1, 0), (16, 0, -1), (32, 0, 1)] {
+                        if map.cell(x + dx, z + dz) != 2 {
+                            faces |= bit;
+                        }
+                    }
+                    let tex = if hash2(seed, 8) > 0.62 { T_WINDOW } else { T_CONCRETE };
+                    b.reset();
+                    b.boxf([cx, h * 0.5, cz], [0.5, h * 0.5, 0.5], mat(col, tex), faces);
+                    // alas garis bahaya dan lis atap
+                    b.boxf([cx, 0.14, cz], [0.515, 0.14, 0.515], mat([190, 150, 60], T_HAZARD), faces & !1);
+                    b.boxf([cx, h + 0.06, cz], [0.56, 0.08, 0.56], mat(tint(col, 0.6), T_METAL), faces | 1);
+                    if hash2(seed, 12) > 0.72 {
+                        b.tube([cx, h, cz], [cx, h + 0.5 + hash2(seed, 13), cz], 0.16, 0.16, 7, mat([96, 92, 90], T_METAL), true);
+                    }
+                    lx.push((x, z, h));
+                }
+                3 => silo(b, cx, cz, atm.walls[2], seed),
+                4 => tree_or_pole(b, theme, cx, cz, y, seed),
+                0 => {
+                    // semak gelap dan kerikil (tidak menghalangi)
+                    let near_spawn = V2::new(cx, cz).dist(map.spawn) < 4.5;
+                    let r = hash2(x * 11 + 3, z * 7 + 1);
+                    if !near_spawn && r > 0.93 {
+                        let col = match theme {
+                            1 | 2 => [88, 26, 24],
+                            4 => [76, 82, 36],
+                            5 => [40, 90, 150],
+                            6 => [40, 130, 120],
+                            _ => [80, 80, 86],
+                        };
+                        b.reset();
+                        for k in 0..5 {
+                            let a = hash2(seed, k) * 2.0 * PI;
+                            let top = [cx + a.cos() * 0.32, y + 0.16 + 0.24 * hash2(seed, k + 7), cz + a.sin() * 0.32];
+                            b.tube([cx + a.cos() * 0.06, y - 0.05, cz + a.sin() * 0.06], top, 0.11, 0.0, 3, mat(col, T_SPOTS), false);
+                        }
+                    } else if r < 0.07 {
+                        b.reset();
+                        let s = 0.07 + r;
+                        b.ell([cx + r * 3.0 - 0.1, y + s * 0.3, cz], [s, s * 0.6, s], mat(tint(atm.walls[0], 0.9), T_ROCK));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // pipa besar di udara menghubungkan gedung
+    let mut used = 0;
+    for &(x, z, h) in &lx {
+        if used >= 5 || hash2(x * 17, z * 23) < 0.55 || map.cell(x + 1, z) == 2 {
+            continue;
+        }
+        for d in 2..12 {
+            if map.cell(x + d, z) == 2 {
+                let y = (h - 0.35).min(2.3).max(1.7);
+                b.reset();
+                b.tube([x as f32 + 0.9, y, z as f32 + 0.5], [(x + d) as f32 + 0.1, y, z as f32 + 0.5], 0.17, 0.17, 7, mat([112, 104, 98], T_METAL), false);
+                used += 1;
+                break;
+            }
+        }
+    }
+    // pesawat pendarat
+    let xs: Vec<(usize, usize)> = (0..map.cells.len()).filter(|i| map.cells[*i] == 5).map(|i| (i % map.w, i / map.w)).collect();
+    if !xs.is_empty() {
+        let n = xs.len() as f32;
+        let cx = xs.iter().map(|c| c.0 as f32 + 0.5).sum::<f32>() / n;
+        let cz = xs.iter().map(|c| c.1 as f32 + 0.5).sum::<f32>() / n;
+        lander(b, cx, cz);
+    }
+}
+
+fn build_interior(map: &Map, atm: &Atmosphere, b: &mut Builder) {
+    for z in 0..map.h as i32 {
+        for x in 0..map.w as i32 {
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let c = map.cell(x, z);
+            b.reset();
+            if c == 0 {
+                let strip = z == map.h as i32 / 2;
+                let fm = if strip { mat([120, 104, 60], T_GRATE) } else { mat(tint(atm.floor, 0.95 + 0.1 * hash2(x, z)), T_METAL) };
+                b.quad([[x as f32, 0.0, z as f32], [cx + 0.5, 0.0, z as f32], [cx + 0.5, 0.0, cz + 0.5], [x as f32, 0.0, cz + 0.5]], 1.0, 1.0, fm);
+                b.quad([[x as f32, SHIP_H, z as f32], [cx + 0.5, SHIP_H, z as f32], [cx + 0.5, SHIP_H, cz + 0.5], [x as f32, SHIP_H, cz + 0.5]], 1.0, 1.0, mat(atm.ceiling, T_METAL));
+                if x % 5 == 2 {
+                    b.boxf([cx, SHIP_H - 0.06, cz], [0.09, 0.06, 0.5], mat([96, 62, 44], T_METAL), 2 | 4 | 8);
+                }
+                if x % 5 == 4 && z % 3 == 1 {
+                    b.boxf([cx, SHIP_H - 0.04, cz], [0.3, 0.035, 0.12], glow([255, 214, 150]), 2 | 4 | 8 | 16 | 32);
+                }
+                continue;
+            }
+            // dinding: hanya sisi yang berbatasan dengan lantai
+            let mut faces = 0u8;
+            for (bit, dx, dz) in [(4u8, -1i32, 0i32), (8, 1, 0), (16, 0, -1), (32, 0, 1)] {
+                let open = (x + dx) >= 0 && (z + dz) >= 0 && (x + dx) < map.w as i32 && (z + dz) < map.h as i32 && map.cell(x + dx, z + dz) == 0;
+                if open {
+                    faces |= bit;
+                }
+            }
+            match c {
+                2 => {
+                    // tumpukan peti kargo
+                    for (i, s) in [(0.0f32, 0.48f32), (0.96, 0.36)].iter().enumerate() {
+                        if i == 1 && hash2(x, z) < 0.45 {
+                            break;
+                        }
+                        b.bx([cx, s.0 + s.1, cz], [s.1, s.1, s.1], mat([134, 92, 54], T_WOOD));
+                        b.bx([cx, s.0 + s.1, cz], [s.1 + 0.012, 0.07, s.1 + 0.012], mat([200, 150, 40], T_HAZARD));
+                    }
+                }
+                4 => {
+                    // jendela antariksa
+                    b.boxf([cx, 0.3, cz], [0.5, 0.3, 0.5], mat(atm.walls[0], T_METAL), faces);
+                    b.boxf([cx, 1.15, cz], [0.5, 0.55, 0.5], mat([150, 170, 220], T_STARS), faces);
+                    b.boxf([cx, 1.9, cz], [0.5, 0.2, 0.5], mat(atm.walls[0], T_METAL), faces);
+                    for y in [0.6f32, 1.7] {
+                        b.boxf([cx, y, cz], [0.53, 0.04, 0.53], mat([150, 90, 50], T_METAL), faces | 1);
+                    }
+                }
+                _ => {
+                    let col = tint(atm.walls[0], 0.92 + 0.16 * hash2(x, z));
+                    b.boxf([cx, SHIP_H * 0.5, cz], [0.5, SHIP_H * 0.5, 0.5], mat(col, T_METAL), faces);
+                    b.boxf([cx, 0.11, cz], [0.52, 0.11, 0.52], mat([200, 150, 40], T_HAZARD), faces);
+                    if c == 3 || (x + z) % 4 == 0 {
+                        for y in [1.55f32, 1.82] {
+                            b.boxf([cx, y, cz], [0.58, 0.07, 0.58], mat([150, 86, 52], T_STRIPE), faces | 1 | 2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn build_scene(map: &Map, atm: &Atmosphere) -> Scene {
+    let outdoor = atm.theme != 0;
+    let hs = heights(map, outdoor);
+    let cw = (map.w + CHUNK - 1) / CHUNK;
+    let ch = (map.h + CHUNK - 1) / CHUNK;
+    let mut scene = Scene { key: map_key(map, atm.theme), cw, chunks: vec![Vec::new(); cw * ch], heights: hs.clone(), w: map.w, h: map.h };
+    let mut b = if outdoor { Builder::new(atm.ambient * 0.95, 0.6) } else { Builder::new(atm.ambient * 1.45, 0.25) };
+    if outdoor {
+        build_outdoor(map, atm, &mut b, &hs);
+    } else {
+        build_interior(map, atm, &mut b);
+    }
+    for t in b.tris {
+        scene.insert(t);
+    }
+    scene
+}
+
+// ======================= LANGIT =======================
 
 fn mountain_h(theme: u8, a: f32, layer: f32) -> f32 {
     let s = (a * 2.3 + layer).sin() * 0.5 + (a * 5.1 + layer * 2.0).sin() * 0.3 + (a * 11.7 + layer * 3.0).sin() * 0.2;
     let smooth = s * 0.5 + 0.5;
     match theme {
         2 => {
-            // gunung berapi kerucut
             let t = 1.0 - (fr(a * 0.9 + layer * 0.3) * 2.0 - 1.0).abs();
             t * t * 0.9 + smooth * 0.15
         }
         3 => hash2((a * 14.0) as i32, layer as i32 + 3) * 0.6 + smooth * 0.4,
-        5 => smooth * 0.8,
         6 => {
             let t = 1.0 - (fr(a * 1.4 + layer) * 2.0 - 1.0).abs();
             t * t * t * 0.95 + smooth * 0.1
@@ -299,962 +496,436 @@ fn mountain_h(theme: u8, a: f32, layer: f32) -> f32 {
     }
 }
 
-fn draw_sky(atm: &Atmosphere, cam: &Camera, sw: f32, sh: f32, horizon: f32, time: f32, lowfx: bool) {
+fn wrap_pi(a: f32) -> f32 {
+    (a + PI).rem_euclid(2.0 * PI) - PI
+}
+
+fn draw_sky(c: &mut Canvas, atm: &Atmosphere, angle: f32, time: f32) {
     let theme = atm.theme;
-    let hz = tint(atm.fog, 0.62);
-    // gradasi langit
-    let bands = 22;
-    let bh = horizon / bands as f32;
-    for i in 0..bands {
-        let k0 = i as f32 / bands as f32;
-        let k1 = (i as f32 + 1.0) / bands as f32;
-        let c0 = rgb(mixc(hz, atm.ceiling, k0.powf(0.6)));
-        let c1 = rgb(mixc(hz, atm.ceiling, k1.powf(0.6)));
-        quad_v(0.0, horizon - (i as f32 + 1.0) * bh, sw, bh + 0.5, c1, c0);
+    let (w, h) = (c.w as f32, c.h as f32);
+    let hz = c.horizon;
+    let low = tint(atm.fog, 0.92);
+    for y in 0..c.h {
+        let k = ((hz - y as f32) / hz).clamp(0.0, 1.0).powf(0.7);
+        let col = if (y as f32) < hz { mixc(low, atm.ceiling, k) } else { atm.fog };
+        for x in 0..c.w {
+            let i = (y * c.w + x) * 4;
+            c.rgba[i] = col[0];
+            c.rgba[i + 1] = col[1];
+            c.rgba[i + 2] = col[2];
+            c.rgba[i + 3] = 255;
+        }
     }
-    // bintang (langit hampir tanpa atmosfer / malam)
+    let az_x = |a: f32| -> Option<f32> {
+        let d = wrap_pi(a - angle);
+        if d.abs() > 1.3 {
+            None
+        } else {
+            Some(w * 0.5 * (1.0 + d.tan() / FOV_T))
+        }
+    };
     if theme == 3 || theme == 5 || theme == 6 {
-        let cnt = if lowfx { 25 } else { 70 };
-        for i in 0..cnt {
-            let a = hash2(i, 17) * 2.0 * PI;
-            let y = hash2(i, 19) * horizon * 0.85;
-            if let Some(x) = az_x(a, cam.angle, sw) {
-                let tw = 0.5 + 0.5 * (time * 2.0 + i as f32).sin();
-                let base_al: f32 = if theme == 3 { 0.9 } else { 0.5 };
-                let al = base_al * (0.5 + 0.5 * tw);
-                draw_circle(x, y, 0.9, Color::new(1.0, 1.0, 1.0, al));
+        for i in 0..90 {
+            if let Some(x) = az_x(hash2(i, 17) * 2.0 * PI) {
+                let y = hash2(i, 19) * hz * 0.85;
+                let a = 0.55 + 0.4 * (time * 2.0 + i as f32).sin();
+                c.blend(x as i32, y as i32, [255, 255, 255], a);
             }
         }
     }
-    // benda langit
     match theme {
         1 => {
-            if let Some(x) = az_x(0.9, cam.angle, sw) {
-                let y = horizon * 0.55;
-                glow(x, y, sh * 0.02, [255, 170, 110], 0.10);
-                draw_circle(x, y, sh * 0.025, Color::from_rgba(255, 232, 205, 255));
+            if let Some(x) = az_x(0.5) {
+                for (r, a) in [(0.14f32, 0.1f32), (0.08, 0.18), (0.035, 1.0)] {
+                    c.disc(x, hz * 0.42, h * r, [255, 222, 185], a);
+                }
             }
         }
         2 => {
-            if let Some(x) = az_x(0.4, cam.angle, sw) {
-                let y = horizon * 0.6;
-                glow(x, y, sh * 0.05, [255, 190, 80], 0.10);
-                draw_circle(x, y, sh * 0.06, Color::from_rgba(255, 205, 100, 200));
+            if let Some(x) = az_x(0.4) {
+                for (r, a) in [(0.2f32, 0.12f32), (0.11, 0.3), (0.06, 0.85)] {
+                    c.disc(x, hz * 0.5, h * r, [255, 196, 90], a);
+                }
             }
         }
         3 => {
-            if let Some(x) = az_x(1.2, cam.angle, sw) {
-                let y = horizon * 0.5;
-                glow(x, y, sh * 0.09, [255, 240, 210], 0.09);
-                draw_circle(x, y, sh * 0.10, Color::from_rgba(255, 252, 240, 255));
+            if let Some(x) = az_x(0.6) {
+                for (r, a) in [(0.2f32, 0.12f32), (0.13, 0.25), (0.1, 1.0)] {
+                    c.disc(x, hz * 0.45, h * r, [255, 246, 220], a);
+                }
             }
         }
         4 => {
-            // Saturnus dengan cincin
-            if let Some(x) = az_x(2.0, cam.angle, sw) {
-                let y = horizon * 0.45;
-                let r = sh * 0.14;
-                draw_circle(x, y, r, Color::from_rgba(215, 175, 95, 255));
-                for b in 0..5 {
-                    let by = y - r * 0.7 + b as f32 * r * 0.32;
+            if let Some(x) = az_x(0.3) {
+                let (y, r) = (hz * 0.4, h * 0.14);
+                c.disc(x, y, r, [214, 172, 98], 1.0);
+                for b in 0..4 {
+                    let by = y - r * 0.6 + b as f32 * r * 0.36;
                     let half = (r * r - (by - y) * (by - y)).max(0.0).sqrt();
-                    draw_rectangle(x - half, by, half * 2.0, r * 0.07, Color::from_rgba(170, 130, 70, 150));
+                    c.rect(x - half, by, half * 2.0, r * 0.08, [160, 120, 70], 0.6);
                 }
-                let tilt = 0.28f32;
-                for (rm, th) in [(1.7f32, 3.0f32), (2.2, 2.0)] {
-                    let mut prev: Option<(f32, f32)> = None;
-                    for s in 0..=40 {
-                        let ang = s as f32 / 40.0 * 2.0 * PI;
-                        let ex = ang.cos() * r * rm;
-                        let ey = ang.sin() * r * rm * 0.22;
-                        let px = x + ex * tilt.cos() - ey * tilt.sin();
-                        let py = y + ex * tilt.sin() + ey * tilt.cos();
-                        if let Some((qx, qy)) = prev {
-                            draw_line(qx, qy, px, py, th, Color::from_rgba(225, 195, 130, 200));
+                for rm in [1.65f32, 1.75, 2.1] {
+                    for s in 0..220 {
+                        let a = s as f32 / 220.0 * 2.0 * PI;
+                        let (ex, ey) = (a.cos() * r * rm, a.sin() * r * rm * 0.22);
+                        if ey < 0.0 && ex.abs() < r {
+                            continue;
                         }
-                        prev = Some((px, py));
+                        c.rect(x + ex * 0.96 - ey * 0.27, y + ex * 0.27 + ey * 0.96, 2.0, 2.0, [230, 204, 140], 0.85);
                     }
                 }
             }
         }
         5 => {
-            // Triton + lapisan awan badai
-            if let Some(x) = az_x(1.5, cam.angle, sw) {
-                draw_circle(x, horizon * 0.35, sh * 0.035, Color::from_rgba(240, 215, 225, 255));
+            if let Some(x) = az_x(0.7) {
+                c.disc(x, hz * 0.3, h * 0.04, [240, 215, 225], 1.0);
             }
             for i in 0..5 {
-                let off = (time * (6.0 + i as f32 * 3.0) + hash2(i, 5) * sw).rem_euclid(sw * 1.4) - sw * 0.2;
-                let y = horizon * (0.15 + 0.14 * i as f32);
-                draw_rectangle(off - sw * 0.3, y, sw * 0.7, sh * 0.04, Color::new(0.02, 0.05, 0.2, 0.30));
+                let off = (time * (6.0 + i as f32 * 3.0) + hash2(i, 5) * w).rem_euclid(w * 1.5) - w * 0.4;
+                c.rect(off, hz * (0.14 + 0.15 * i as f32), w * 0.6, h * 0.035, [6, 14, 52], 0.35);
             }
         }
         _ => {
-            // Uranus: matahari kecil pucat + aurora
-            if let Some(x) = az_x(0.6, cam.angle, sw) {
-                glow(x, horizon * 0.5, sh * 0.015, [220, 250, 255], 0.08);
-                draw_circle(x, horizon * 0.5, sh * 0.02, Color::from_rgba(235, 252, 255, 255));
+            if let Some(x) = az_x(0.6) {
+                c.disc(x, hz * 0.45, h * 0.025, [235, 252, 255], 1.0);
             }
-            let strips = if lowfx { 24 } else { 48 };
-            let w = sw / strips as f32;
-            for i in 0..strips {
-                let yt = horizon * 0.15 + (time * 0.4 + i as f32 * 0.25).sin() * horizon * 0.06;
-                draw_rectangle(i as f32 * w, yt, w + 1.0, horizon * 0.35, Color::new(0.35, 1.0, 0.8, 0.07));
-                draw_rectangle(i as f32 * w, yt + horizon * 0.1, w + 1.0, horizon * 0.2, Color::new(0.3, 0.8, 1.0, 0.07));
+            for x in 0..c.w {
+                let a = angle + x as f32 / w;
+                let top = hz * (0.12 + 0.08 * (time * 0.4 + a * 7.0).sin());
+                let len = hz * (0.3 + 0.12 * (a * 19.0 - time).sin());
+                for y in top as i32..(top + len) as i32 {
+                    let f = (y as f32 - top) / len;
+                    c.blend(x as i32, y, [90, 255, 200], 0.22 * (1.0 - f));
+                }
             }
         }
     }
-    // pegunungan jauh dan dekat (siluet halus bergradasi)
-    let samples = ((sw / 5.0) as usize).clamp(60, 240);
-    let mcol = tint(atm.floor, 0.55);
+    // pegunungan berfaset
     for layer in 0..2 {
         let lf = layer as f32 * 4.0 + 1.0;
-        let scale = if layer == 0 { 0.22 } else { 0.15 };
-        let base = mixc(hz, mcol, if layer == 0 { 0.35 } else { 0.7 });
-        let mut verts: Vec<Vertex> = Vec::with_capacity(samples * 2 + 2);
-        let mut idx: Vec<u16> = Vec::with_capacity(samples * 6);
-        for s in 0..=samples {
-            let px = sw * s as f32 / samples as f32;
-            let d = ((px / sw * 2.0 - 1.0) * FOV_T).atan();
-            let hf = mountain_h(theme, cam.angle + d, lf);
-            let h = hf * sh * scale;
-            let mut top = base;
-            if theme == 2 && layer == 1 {
-                top = mixc(base, [255, 110, 20], ((hf - 0.75) * 4.0).clamp(0.0, 1.0));
-            }
-            verts.push(Vertex::new(px, horizon - h, 0.0, 0.0, 0.0, rgb(top)));
-            verts.push(Vertex::new(px, horizon + 1.0, 0.0, 0.0, 0.0, rgb(base)));
-            if s > 0 {
-                let i = (s * 2) as u16;
-                idx.extend_from_slice(&[i - 2, i - 1, i, i - 1, i + 1, i]);
+        let scale = if layer == 0 { 0.26 } else { 0.15 };
+        let base = mixc(low, tint(atm.floor, 0.6), if layer == 0 { 0.3 } else { 0.55 });
+        for x in 0..c.w {
+            let d = ((x as f32 / w * 2.0 - 1.0) * FOV_T).atan();
+            let a = angle + d;
+            let mh = mountain_h(theme, a, lf) * h * scale;
+            let face = if fr(a * 4.0 + lf * 0.37) < 0.5 { 1.0 } else { 0.9 };
+            let top = (hz - mh).max(0.0) as usize;
+            for y in top..(hz as usize).min(c.h) {
+                let t = (y as f32 - top as f32) / (mh + 1.0);
+                let col = mixc(tint(base, face), low, t * 0.75);
+                let i = (y * c.w + x) * 4;
+                c.rgba[i] = col[0];
+                c.rgba[i + 1] = col[1];
+                c.rgba[i + 2] = col[2];
             }
         }
-        draw_mesh(&Mesh { vertices: verts, indices: idx, texture: None });
     }
-    // siluet fasilitas terbengkalai: menara komunikasi, tangki, antena parabola
-    let scol = rgb(mixc(hz, tint(atm.floor, 0.3), 0.75));
-    for i in 0..6 {
-        let a = hash2(i, theme as i32 * 11 + 1) * 2.0 * PI;
-        if let Some(x) = az_x(a, cam.angle, sw) {
-            let kind = i % 3;
-            let unit = sh * 0.2;
-            match kind {
-                0 => {
-                    let h = unit * (0.7 + hash2(i, 9) * 0.5);
-                    draw_rectangle(x - sh * 0.003, horizon - h, sh * 0.006, h, scol);
-                    let mut yy = horizon - h * 0.9;
-                    while yy < horizon - 2.0 {
-                        draw_rectangle(x - sh * 0.01, yy, sh * 0.02, 1.5, scol);
-                        yy += sh * 0.025;
-                    }
-                    if (time * 2.0 + i as f32).sin() > 0.4 {
-                        draw_circle(x, horizon - h, 2.5, Color::from_rgba(255, 50, 40, 255));
-                    }
-                }
-                1 => {
-                    let w = sh * 0.05;
-                    draw_rectangle(x - w * 0.5, horizon - w * 1.6, w, w, scol);
-                    draw_circle(x, horizon - w * 1.6, w * 0.5, scol);
-                    draw_rectangle(x - w * 0.4, horizon - w * 0.6, sh * 0.006, w * 0.6, scol);
-                    draw_rectangle(x + w * 0.4, horizon - w * 0.6, sh * 0.006, w * 0.6, scol);
-                }
-                _ => {
-                    let h = unit * 0.35;
-                    draw_rectangle(x - sh * 0.003, horizon - h, sh * 0.006, h, scol);
-                    draw_circle(x, horizon - h, sh * 0.025, scol);
-                    draw_circle(x + sh * 0.006, horizon - h, sh * 0.02, rgb(mixc(hz, atm.ceiling, 0.2)));
+}
+
+fn draw_weather(c: &mut Canvas, theme: u8, time: f32) {
+    let (w, h) = (c.w as f32, c.h as f32);
+    for i in 0..44 {
+        let h1 = hash2(i, 31);
+        let h2 = hash2(i, 32);
+        match theme {
+            1 => {
+                let x = (h1 * w + time * w * (0.3 + 0.4 * h2)).rem_euclid(w * 1.2) - w * 0.1;
+                c.rect(x, h2 * h, 3.0 + 9.0 * h1, 1.0, [235, 160, 110], 0.35);
+            }
+            2 => {
+                let y = h - (time * 20.0 * (0.5 + h2) + h1 * h).rem_euclid(h);
+                c.rect(h1 * w + (time + i as f32).sin() * 6.0, y, 1.0, 1.0, [255, 150, 40], 0.85);
+            }
+            5 => {
+                let y = (time * 300.0 * (0.7 + h2) + h1 * h).rem_euclid(h);
+                let x = (h1 * w + time * 50.0).rem_euclid(w);
+                for k in 0..6 {
+                    c.blend((x - k as f32 * 0.5) as i32, (y + k as f32) as i32, [160, 195, 255], 0.3);
                 }
             }
+            6 => {
+                let x = (h1 * w + (time * 0.7 + i as f32).sin() * 10.0 + time * 7.0).rem_euclid(w);
+                let y = (time * 20.0 * (0.5 + h2) + h2 * h).rem_euclid(h);
+                c.rect(x, y, 1.0 + h1, 1.0 + h1, [255, 255, 255], 0.75);
+            }
+            _ => {}
         }
     }
 }
 
-fn lightning(time: f32) -> f32 {
-    let t = time * 0.5;
-    let k = t.floor() as i32;
-    if hash2(k, 77) > 0.7 {
-        let f = fr(t);
-        if f < 0.08 {
-            return 0.35 * (1.0 - f / 0.08);
-        }
-    }
-    0.0
+// ======================= RENDER =======================
+
+struct View {
+    pos: P3,
+    s: f32,
+    c: f32,
 }
 
-fn draw_weather(theme: u8, sw: f32, sh: f32, time: f32, lowfx: bool) {
-    let cnt: i32 = if lowfx { 14 } else { 40 };
-    match theme {
-        1 => {
-            for i in 0..cnt {
-                let h = hash2(i, 31);
-                let h2 = hash2(i, 32);
-                let x = (h * sw + time * sw * (0.4 + 0.5 * h2)).rem_euclid(sw * 1.2) - sw * 0.1;
-                draw_rectangle(x, h2 * sh, 30.0 + 40.0 * h, 1.5, Color::new(0.9, 0.6, 0.4, 0.18));
-            }
+impl View {
+    fn cam(&self, p: P3) -> P3 {
+        let (dx, dz) = (p[0] - self.pos[0], p[2] - self.pos[2]);
+        [-dx * self.s + dz * self.c, p[1] - self.pos[1], dx * self.c + dz * self.s]
+    }
+
+    fn draw(&self, canvas: &mut Canvas, t: &Tri) {
+        if !t.two_sided && dot(t.n, sub(self.pos, t.p[0])) <= 0.0 {
+            return;
         }
-        2 => {
-            for i in 0..cnt {
-                let h = hash2(i, 41);
-                let h2 = hash2(i, 42);
-                let x = h * sw + (time + i as f32).sin() * 12.0;
-                let y = sh - (time * 40.0 * (0.5 + h2) + h * sh).rem_euclid(sh);
-                draw_circle(x, y, 1.6, Color::new(1.0, 0.55, 0.1, 0.6));
-            }
-        }
-        4 => {
-            for i in 0..6 {
-                let x = (hash2(i, 51) * sw + time * 8.0).rem_euclid(sw * 1.4) - sw * 0.2;
-                draw_circle(x, sh * (0.3 + 0.1 * i as f32), sh * 0.3, Color::new(0.85, 0.55, 0.2, 0.025));
-            }
-        }
-        5 => {
-            for i in 0..cnt {
-                let h = hash2(i, 61);
-                let h2 = hash2(i, 62);
-                let y = (time * 600.0 * (0.7 + h2) + h * sh).rem_euclid(sh);
-                let x = (h * sw + time * 100.0).rem_euclid(sw);
-                draw_line(x, y, x - 6.0, y + 16.0, 1.0, Color::new(0.6, 0.75, 1.0, 0.35));
-            }
-            let l = lightning(time);
-            if l > 0.0 {
-                draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.8, 0.9, 1.0, l));
-            }
-        }
-        6 => {
-            for i in 0..cnt {
-                let h = hash2(i, 71);
-                let h2 = hash2(i, 72);
-                let x = (h * sw + (time * 0.7 + i as f32).sin() * 20.0 + time * 15.0).rem_euclid(sw);
-                let y = (time * 40.0 * (0.5 + h2) + h * sh).rem_euclid(sh);
-                draw_circle(x, y, 1.5 + h2, Color::new(1.0, 1.0, 1.0, 0.7));
-            }
-        }
-        _ => {}
+        let v = [0, 1, 2].map(|i| {
+            let c = self.cam(t.p[i]);
+            CV { x: c[0], y: c[1], z: c[2], u: t.uv[i][0], v: t.uv[i][1], l: t.l[i] }
+        });
+        canvas.triangle(&v, &t.mat);
     }
 }
 
-
-// ======================= UTIL MESH HALUS =======================
-
-fn lerpc(a: Color, b: Color, t: f32) -> Color {
-    Color::new(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
+pub struct Renderer {
+    pub canvas: Canvas,
+    scene: Option<Scene>,
+    texture: Option<Texture2D>,
+    image: Image,
+    /// kanvas kedua untuk adegan di panel dapur / toko
+    side: Canvas,
+    side_texture: Option<Texture2D>,
 }
 
-fn quad_v(x: f32, y: f32, w: f32, h: f32, ct: Color, cb: Color) {
-    let m = Mesh {
-        vertices: vec![
-            Vertex::new(x, y, 0.0, 0.0, 0.0, ct),
-            Vertex::new(x + w, y, 0.0, 0.0, 0.0, ct),
-            Vertex::new(x + w, y + h, 0.0, 0.0, 0.0, cb),
-            Vertex::new(x, y + h, 0.0, 0.0, 0.0, cb),
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        texture: None,
-    };
-    draw_mesh(&m);
-}
-
-/// Quad dengan gradasi horizontal 3 warna (kiri-tengah-kanan), dipakai untuk silinder.
-fn quad_h3(x: f32, y: f32, w: f32, h: f32, cl: Color, cm: Color, cr: Color) {
-    let m = Mesh {
-        vertices: vec![
-            Vertex::new(x, y, 0.0, 0.0, 0.0, cl),
-            Vertex::new(x + w * 0.5, y, 0.0, 0.0, 0.0, cm),
-            Vertex::new(x + w, y, 0.0, 0.0, 0.0, cr),
-            Vertex::new(x, y + h, 0.0, 0.0, 0.0, cl),
-            Vertex::new(x + w * 0.5, y + h, 0.0, 0.0, 0.0, cm),
-            Vertex::new(x + w, y + h, 0.0, 0.0, 0.0, cr),
-        ],
-        indices: vec![0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4],
-        texture: None,
-    };
-    draw_mesh(&m);
-}
-
-/// Gambar grid warna halus: `ys` = batas baris (y layar), `f(x, y, kolom)` = warna di titik grid.
-fn draw_grid<F: FnMut(f32, f32, usize) -> Color>(cols: usize, sw: f32, ys: &[f32], mut f: F) {
-    let fcw = sw / cols as f32;
-    let nv = cols + 1;
-    let mut prev: Vec<Vertex> = Vec::new();
-    for (j, &y) in ys.iter().enumerate() {
-        let mut row: Vec<Vertex> = Vec::with_capacity(nv);
-        for i in 0..nv {
-            let x = i as f32 * fcw;
-            row.push(Vertex::new(x, y, 0.0, 0.0, 0.0, f(x, y, i)));
-        }
-        if j > 0 {
-            let mut verts = prev.clone();
-            verts.extend_from_slice(&row);
-            let mut idx: Vec<u16> = Vec::with_capacity(cols * 6);
-            for i in 0..cols {
-                let a = i as u16;
-                let b = a + 1;
-                let c = a + nv as u16;
-                let d = c + 1;
-                idx.extend_from_slice(&[a, b, c, b, d, c]);
-            }
-            draw_mesh(&Mesh { vertices: verts, indices: idx, texture: None });
-        }
-        prev = row;
+impl Renderer {
+    pub fn new() -> Renderer {
+        Renderer { canvas: Canvas::new(16, 16), scene: None, texture: None, image: Image { bytes: Vec::new(), width: 0, height: 0 }, side: Canvas::new(16, 16), side_texture: None }
     }
-}
 
-fn draw_wall_mesh(verts: &[Vertex]) {
-    let nb = verts.len() / 2;
-    if nb < 2 {
-        return;
-    }
-    let mut idx: Vec<u16> = Vec::with_capacity((nb - 1) * 6);
-    for r in 0..nb - 1 {
-        let i = (r * 2) as u16;
-        idx.extend_from_slice(&[i, i + 1, i + 2, i + 1, i + 3, i + 2]);
-    }
-    draw_mesh(&Mesh { vertices: verts.to_vec(), indices: idx, texture: None });
-}
-
-// ======================= MODEL 3D PROSEDURAL =======================
-
-#[derive(Clone, Copy, PartialEq)]
-enum PK {
-    E, // elipsoid
-    B, // kotak
-}
-
-#[derive(Clone, Copy)]
-struct Part {
-    k: PK,
-    c: [f32; 3],
-    r: [f32; 3],
-    col: u8,
-}
-
-// kode warna: 0 utama, 1 gelap, 2 terang, 3 mata (menyala), 4 bioluminesen, 5 putih, 6 logam, 7 layar cyan, 8 oranye
-fn ell(o: &mut Vec<Part>, c: [f32; 3], r: [f32; 3], col: u8) {
-    o.push(Part { k: PK::E, c, r, col });
-}
-fn bx(o: &mut Vec<Part>, c: [f32; 3], r: [f32; 3], col: u8) {
-    o.push(Part { k: PK::B, c, r, col });
-}
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
-}
-/// Anggota badan: rangkaian bola dari a ke b dengan ketebalan berubah.
-fn limb(o: &mut Vec<Part>, a: [f32; 3], b: [f32; 3], r0: f32, r1: f32, col: u8, n: usize) {
-    for i in 0..=n {
-        let k = i as f32 / n as f32;
-        let r = r0 + (r1 - r0) * k;
-        ell(o, lerp3(a, b, k), [r, r, r], col);
-    }
-}
-/// Tentakel melambai.
-fn tentacle(o: &mut Vec<Part>, base: [f32; 3], dir: [f32; 3], len: f32, segs: usize, r0: f32, r1: f32, col: u8, t: f32, ph: f32, amp: f32) {
-    for k in 0..=segs {
-        let f = k as f32 / segs as f32;
-        let w = (t * 2.2 + ph + f * 3.0).sin() * amp * f;
-        let w2 = (t * 1.7 + ph * 1.3 + f * 2.5).cos() * amp * f;
-        let c = [base[0] + dir[0] * len * f + w, base[1] + dir[1] * len * f, base[2] + dir[2] * len * f + w2];
-        let r = r0 + (r1 - r0) * f;
-        ell(o, c, [r, r, r], col);
-    }
-}
-
-fn build_model(shape: u8, t: f32, p: f32, o: &mut Vec<Part>) {
-    let w = t * 4.5 + p;
-    match shape {
-        0 => {
-            // Grazer: herbivora bulat berkaki empat dengan antena bercahaya
-            let br = 1.0 + 0.03 * (t * 3.0 + p).sin();
-            ell(o, [0.0, 0.42 * br, 0.0], [0.32, 0.24 * br, 0.27], 0);
-            ell(o, [0.0, 0.33, 0.03], [0.27, 0.15, 0.23], 1);
-            ell(o, [0.0, 0.5, 0.25], [0.17, 0.14, 0.15], 2);
-            ell(o, [-0.075, 0.55, 0.38], [0.04, 0.045, 0.03], 3);
-            ell(o, [0.075, 0.55, 0.38], [0.04, 0.045, 0.03], 3);
-            ell(o, [0.0, 0.45, 0.38], [0.06, 0.025, 0.02], 1);
-            for sd in [-1.0f32, 1.0] {
-                let sway = (t * 2.0 + p + sd).sin() * 0.06;
-                limb(o, [sd * 0.08, 0.6, 0.25], [sd * 0.14 + sway, 0.82, 0.3], 0.02, 0.014, 2, 3);
-                ell(o, [sd * 0.14 + sway, 0.84, 0.3], [0.035, 0.035, 0.035], 4);
-            }
-            let legs = [(-0.17f32, 0.14f32), (0.17, 0.14), (-0.17, -0.14), (0.17, -0.14)];
-            for (i, &(lx, lz)) in legs.iter().enumerate() {
-                let off = (w + i as f32 * 1.57).sin() * 0.04;
-                ell(o, [lx, 0.1 + off.max(0.0), lz + off], [0.08, 0.1, 0.08], 1);
-            }
+    /// Gambar adegan 3D satu stasiun (kompor, meja lab, kios) di dalam kotak `r` pada layar.
+    pub fn vignette(&mut self, station: char, r: Rect, time: f32) {
+        let h = 210usize;
+        let w = ((h as f32 * r.w / r.h.max(1.0)) as usize).clamp(64, 640) & !1;
+        if self.side.w != w || self.side.h != h {
+            self.side = Canvas::new(w, h);
+            self.side_texture = None;
         }
-        1 => {
-            // Stalker: kepala memanjang, lengan panjang, kaki digitigrade, ekor
-            let sw = (w).sin();
-            ell(o, [0.0, 0.5, 0.0], [0.12, 0.2, 0.1], 1);
-            ell(o, [0.0, 0.52, 0.06], [0.07, 0.13, 0.05], 2);
-            ell(o, [0.0, 0.32, -0.02], [0.1, 0.08, 0.08], 1);
-            ell(o, [0.0, 0.62, 0.0], [0.08, 0.06, 0.07], 1);
-            ell(o, [0.0, 0.8, 0.02], [0.08, 0.1, 0.09], 0);
-            ell(o, [0.0, 0.88, -0.05], [0.07, 0.12, 0.09], 0);
-            ell(o, [0.0, 0.97, -0.12], [0.05, 0.07, 0.07], 0);
-            ell(o, [0.0, 0.73, 0.1], [0.05, 0.04, 0.05], 2);
-            ell(o, [-0.035, 0.78, 0.09], [0.018, 0.018, 0.018], 4);
-            ell(o, [0.035, 0.78, 0.09], [0.018, 0.018, 0.018], 4);
-            for sd in [-1.0f32, 1.0] {
-                let ph = w + if sd > 0.0 { PI } else { 0.0 };
-                let sw_a = ph.sin() * 0.06;
-                limb(o, [sd * 0.13, 0.62, 0.0], [sd * 0.22, 0.45, 0.04 + sw_a], 0.04, 0.03, 1, 3);
-                limb(o, [sd * 0.22, 0.45, 0.04 + sw_a], [sd * 0.25, 0.28, 0.12 + sw_a], 0.03, 0.02, 1, 3);
-                ell(o, [sd * 0.26, 0.25, 0.14 + sw_a], [0.035, 0.04, 0.03], 2);
-                let lg = ph.sin() * 0.05;
-                limb(o, [sd * 0.07, 0.3, 0.0], [sd * 0.12, 0.2, 0.1 + lg], 0.05, 0.035, 1, 3);
-                limb(o, [sd * 0.12, 0.2, 0.1 + lg], [sd * 0.1, 0.05, -0.02 + lg], 0.035, 0.022, 1, 3);
-                ell(o, [sd * 0.1, 0.02, 0.06 + lg], [0.04, 0.02, 0.07], 1);
-            }
-            for k in 0..6 {
-                let f = k as f32 / 5.0;
-                let x = (t * 2.0 + p + f * 2.0).sin() * 0.09 * f;
-                ell(o, [x, 0.3 - f * 0.18, -0.06 - f * 0.4], [0.035 - f * 0.02, 0.035 - f * 0.02, 0.035 - f * 0.02], 1);
-            }
-            ell(o, [0.0, 0.5, -0.1], [0.02 + 0.01 * sw, 0.02, 0.02], 4);
+        draw_vignette(&mut self.side, station, time);
+        let c = &self.side;
+        self.image.width = c.w as u16;
+        self.image.height = c.h as u16;
+        self.image.bytes.clear();
+        self.image.bytes.extend_from_slice(&c.rgba);
+        if self.side_texture.is_none() {
+            let t = Texture2D::from_image(&self.image);
+            t.set_filter(FilterMode::Nearest);
+            self.side_texture = Some(t);
         }
-        2 => {
-            // Lurker: kepiting berkaki enam dengan capit besar dan banyak mata
-            ell(o, [0.0, 0.3, 0.0], [0.22, 0.12, 0.2], 0);
-            ell(o, [0.0, 0.38, 0.0], [0.2, 0.1, 0.18], 2);
-            for (ex, ey, ez) in [(-0.06f32, 0.4f32, 0.17f32), (0.06, 0.4, 0.17), (-0.12, 0.37, 0.14), (0.12, 0.37, 0.14)] {
-                ell(o, [ex, ey, ez], [0.03, 0.03, 0.025], 3);
-            }
-            for sd in [-1.0f32, 1.0] {
-                let snap = ((t * 2.5 + p + sd).sin() * 0.5 + 0.5) * 0.05;
-                limb(o, [sd * 0.17, 0.28, 0.1], [sd * 0.26, 0.26, 0.26], 0.05, 0.04, 0, 3);
-                ell(o, [sd * 0.28, 0.27, 0.34], [0.07, 0.05, 0.08], 1);
-                ell(o, [sd * (0.28 - 0.03 - snap), 0.3, 0.41], [0.03, 0.035, 0.07], 2);
-                ell(o, [sd * (0.28 + 0.03 + snap), 0.24, 0.41], [0.03, 0.03, 0.06], 2);
-                for i in 0..3 {
-                    let z = -0.1 + i as f32 * 0.1;
-                    let sw = (t * 6.0 + p + i as f32 * 2.0 + sd).sin() * 0.05;
-                    limb(o, [sd * 0.18, 0.28, z], [sd * 0.34, 0.42, z], 0.03, 0.025, 1, 3);
-                    limb(o, [sd * 0.34, 0.42, z], [sd * 0.42, 0.02, z + sw], 0.025, 0.015, 1, 4);
-                }
-            }
-        }
-        3 => {
-            // Boss: raksasa bertentakel dengan mata besar bercahaya dan mulut bergigi
-            let br = 1.0 + 0.025 * (t * 2.0 + p).sin();
-            ell(o, [0.0, 0.5, 0.0], [0.3, 0.3 * br, 0.26], 1);
-            ell(o, [0.0, 0.72, 0.05], [0.25, 0.2 * br, 0.2], 0);
-            ell(o, [0.0, 0.88, -0.02], [0.14, 0.09, 0.12], 0);
-            for sd in [-1.0f32, 1.0] {
-                ell(o, [sd * 0.11, 0.74, 0.2], [0.075, 0.075, 0.05], 3);
-                ell(o, [sd * 0.11, 0.74, 0.24], [0.035, 0.035, 0.03], 5);
-                ell(o, [sd * 0.2, 0.55, 0.18], [0.04, 0.04, 0.04], 4);
-                for k in 0..3 {
-                    ell(o, [sd * (0.16 + k as f32 * 0.08), 0.95 - k as f32 * 0.04, -0.1], [0.025, 0.07, 0.025], 2);
-                }
-            }
-            ell(o, [0.0, 0.55, 0.22], [0.16, 0.07, 0.07], 1);
-            for k in 0..5 {
-                ell(o, [-0.1 + k as f32 * 0.05, 0.59, 0.27], [0.012, 0.03, 0.012], 5);
-            }
-            for i in 0..6 {
-                let ang = i as f32 * PI / 3.0 + 0.3;
-                tentacle(o, [ang.cos() * 0.2, 0.35, ang.sin() * 0.2], [ang.cos(), -0.7, ang.sin()], 0.5, 7, 0.07, 0.025, 1, t, p + i as f32, 0.07);
-            }
-        }
-        4 => {
-            // Floater: ubur-ubur bioluminesen
-            let pulse = 1.0 + 0.06 * (t * 2.2 + p).sin();
-            ell(o, [0.0, 0.76, 0.0], [0.22 * pulse, 0.17, 0.22 * pulse], 0);
-            ell(o, [0.0, 0.72, 0.0], [0.13, 0.1, 0.13], 4);
-            ell(o, [0.0, 0.62, 0.0], [0.24 * pulse, 0.04, 0.24 * pulse], 2);
-            for k in 0..5 {
-                let ang = k as f32 * 1.2566 + t * 0.3;
-                ell(o, [ang.cos() * 0.16, 0.86, ang.sin() * 0.16], [0.02, 0.02, 0.02], 4);
-            }
-            for i in 0..7 {
-                let ang = i as f32 * PI * 2.0 / 7.0;
-                tentacle(o, [ang.cos() * 0.15, 0.62, ang.sin() * 0.15], [0.0, -1.0, 0.0], 0.5, 6, 0.03, 0.012, 2, t, p + i as f32, 0.07);
-            }
-        }
-        5 => {
-            // Peti loot
-            bx(o, [0.0, 0.3, 0.0], [0.4, 0.3, 0.28], 6);
-            bx(o, [0.0, 0.64, 0.0], [0.42, 0.07, 0.3], 0);
-            bx(o, [0.0, 0.34, 0.0], [0.43, 0.03, 0.31], 1);
-            ell(o, [0.0, 0.42, 0.29], [0.06, 0.07, 0.03], 4);
-        }
-        6 => {
-            // Terminal komputer
-            bx(o, [0.0, 0.4, 0.0], [0.32, 0.4, 0.2], 6);
-            bx(o, [0.0, 0.55, 0.205], [0.24, 0.17, 0.012], 7);
-            bx(o, [0.0, 0.22, 0.205], [0.25, 0.05, 0.03], 1);
-            ell(o, [0.24, 0.78, 0.17], [0.025, 0.025, 0.025], 4);
-            ell(o, [-0.24, 0.78, 0.17], [0.025, 0.025, 0.025], 8);
-        }
-        7 => {
-            // Pintu / loker
-            bx(o, [0.0, 0.5, 0.0], [0.35, 0.5, 0.08], 6);
-            bx(o, [0.0, 0.5, 0.085], [0.28, 0.42, 0.012], 1);
-            bx(o, [0.0, 0.88, 0.1], [0.2, 0.025, 0.006], 7);
-            ell(o, [0.2, 0.5, 0.11], [0.03, 0.06, 0.02], 2);
-        }
-        _ => {
-            // Awak lain: astronot
-            ell(o, [0.0, 0.5, 0.0], [0.2, 0.22, 0.14], 0);
-            bx(o, [0.0, 0.52, -0.17], [0.14, 0.2, 0.06], 6);
-            ell(o, [0.0, 0.84, 0.02], [0.16, 0.16, 0.15], 5);
-            ell(o, [0.0, 0.84, 0.13], [0.11, 0.09, 0.06], 7);
-            for sd in [-1.0f32, 1.0] {
-                let ph = w + if sd > 0.0 { PI } else { 0.0 };
-                let sw = ph.sin() * 0.05;
-                limb(o, [sd * 0.2, 0.62, 0.0], [sd * 0.26, 0.4, sw], 0.05, 0.045, 0, 3);
-                limb(o, [sd * 0.08, 0.3, 0.0], [sd * 0.09, 0.04, -sw], 0.07, 0.06, 0, 3);
-            }
+        if let Some(t) = &self.side_texture {
+            t.update(&self.image);
+            draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
         }
     }
-}
 
-struct Lite {
-    bright: f32,
-    fog: f32,
-    afog: [u8; 3],
-}
-
-fn part_base(col: u8, color: [u8; 3], eye: [u8; 3]) -> [u8; 3] {
-    match col {
-        0 => color,
-        1 => tint(color, 0.55),
-        2 => tint(color, 1.4),
-        3 | 4 => eye,
-        5 => [235, 235, 235],
-        6 => [112, 120, 130],
-        7 => [90, 225, 235],
-        _ => [215, 130, 40],
-    }
-}
-
-fn lit(nx: f32, ny: f32, nz: f32) -> f32 {
-    let d = -0.45 * nx - 0.55 * ny + 0.7 * nz;
-    0.28 + 0.9 * d.max(0.0)
-}
-
-fn draw_ellipsoid(cx: f32, cy: f32, rx: f32, ry: f32, base: [u8; 3], emissive: bool, lt: &Lite, seg: usize) {
-    if emissive {
-        let c = shade(base, 1.0, lt.afog, lt.fog * 0.4);
-        let hi = lerpc(c, WHITE, 0.45);
-        let mut verts = vec![Vertex::new(cx - rx * 0.2, cy - ry * 0.25, 0.0, 0.0, 0.0, hi)];
-        let mut idx: Vec<u16> = Vec::new();
-        for k in 0..seg {
-            let a = k as f32 / seg as f32 * 2.0 * PI;
-            verts.push(Vertex::new(cx + a.cos() * rx, cy + a.sin() * ry, 0.0, 0.0, 0.0, c));
-            let n = if k + 1 == seg { 1 } else { k as u16 + 2 };
-            idx.extend_from_slice(&[0, k as u16 + 1, n]);
+    fn resize(&mut self, height: usize) {
+        let aspect = screen_width() / screen_height().max(1.0);
+        let h = height.max(120);
+        let w = ((h as f32 * aspect) as usize).clamp(160, 960) & !1;
+        if self.canvas.w != w || self.canvas.h != h {
+            self.canvas = Canvas::new(w, h);
+            self.texture = None;
         }
-        draw_mesh(&Mesh { vertices: verts, indices: idx, texture: None });
-        if rx > 1.5 {
-            let gl = Color::new(c.r, c.g, c.b, 0.16 * (1.0 - lt.fog));
-            draw_circle(cx, cy, rx.max(ry) * 2.3, gl);
-        }
-        return;
     }
-    // titik sorot + cincin dalam + cincin luar => bola berbayang halus
-    let hx = cx - rx * 0.30;
-    let hy = cy - ry * 0.35;
-    let mut verts: Vec<Vertex> = Vec::with_capacity(1 + seg * 2);
-    verts.push(Vertex::new(hx, hy, 0.0, 0.0, 0.0, shade(base, lt.bright * lit(-0.3, -0.35, 0.89), lt.afog, lt.fog)));
-    for k in 0..seg {
-        let a = k as f32 / seg as f32 * 2.0 * PI;
-        let (ca, sa) = (a.cos(), a.sin());
-        let i = lit(0.5 * ca, 0.5 * sa, 0.866);
-        verts.push(Vertex::new(
-            cx - rx * 0.12 + ca * rx * 0.5,
-            cy - ry * 0.14 + sa * ry * 0.5,
-            0.0,
-            0.0,
-            0.0,
-            shade(base, lt.bright * i, lt.afog, lt.fog),
-        ));
-    }
-    for k in 0..seg {
-        let a = k as f32 / seg as f32 * 2.0 * PI;
-        let (ca, sa) = (a.cos(), a.sin());
-        let i = lit(ca, sa, 0.0) * 0.85;
-        verts.push(Vertex::new(cx + ca * rx, cy + sa * ry, 0.0, 0.0, 0.0, shade(base, lt.bright * i, lt.afog, lt.fog)));
-    }
-    let mut idx: Vec<u16> = Vec::with_capacity(seg * 9);
-    for k in 0..seg {
-        let k1 = (k + 1) % seg;
-        let in0 = 1 + k as u16;
-        let in1 = 1 + k1 as u16;
-        let out0 = 1 + seg as u16 + k as u16;
-        let out1 = 1 + seg as u16 + k1 as u16;
-        idx.extend_from_slice(&[0, in0, in1, in0, out0, in1, in1, out0, out1]);
-    }
-    draw_mesh(&Mesh { vertices: verts, indices: idx, texture: None });
-}
 
-fn draw_box(p: &Part, yaw: f32, scr_x: f32, bottom: f32, hpx: f32, base: [u8; 3], emissive: bool, lt: &Lite) {
-    let (cy_, sy_) = (yaw.cos(), yaw.sin());
-    let proj = |x: f32, y: f32, z: f32| -> (Vec2, f32) {
-        let xr = x * cy_ + z * sy_;
-        let zr = -x * sy_ + z * cy_;
-        (Vec2::new(scr_x + xr * hpx, bottom - (y * 0.98 - zr * 0.15) * hpx), zr)
-    };
-    let (c, r) = (p.c, p.r);
-    let corner = |sx: f32, sy: f32, sz: f32| proj(c[0] + r[0] * sx, c[1] + r[1] * sy, c[2] + r[2] * sz).0;
-    // (normal, 4 sudut)
-    let faces: [([f32; 3], [Vec2; 4]); 5] = [
-        ([0.0, 1.0, 0.0], [corner(-1.0, 1.0, -1.0), corner(1.0, 1.0, -1.0), corner(1.0, 1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
-        ([0.0, 0.0, 1.0], [corner(-1.0, -1.0, 1.0), corner(1.0, -1.0, 1.0), corner(1.0, 1.0, 1.0), corner(-1.0, 1.0, 1.0)]),
-        ([0.0, 0.0, -1.0], [corner(-1.0, -1.0, -1.0), corner(1.0, -1.0, -1.0), corner(1.0, 1.0, -1.0), corner(-1.0, 1.0, -1.0)]),
-        ([-1.0, 0.0, 0.0], [corner(-1.0, -1.0, -1.0), corner(-1.0, -1.0, 1.0), corner(-1.0, 1.0, 1.0), corner(-1.0, 1.0, -1.0)]),
-        ([1.0, 0.0, 0.0], [corner(1.0, -1.0, -1.0), corner(1.0, -1.0, 1.0), corner(1.0, 1.0, 1.0), corner(1.0, 1.0, -1.0)]),
-    ];
-    for (n, q) in faces.iter() {
-        let nx = n[0] * cy_ + n[2] * sy_;
-        let nz = -n[0] * sy_ + n[2] * cy_;
-        let ny = n[1];
-        if ny * 0.15 + nz * 0.99 <= 0.0 {
-            continue;
+    fn present(&mut self) {
+        let c = &self.canvas;
+        self.image.width = c.w as u16;
+        self.image.height = c.h as u16;
+        self.image.bytes.clear();
+        self.image.bytes.extend_from_slice(&c.rgba);
+        if self.texture.is_none() {
+            let t = Texture2D::from_image(&self.image);
+            t.set_filter(FilterMode::Nearest);
+            self.texture = Some(t);
         }
-        let col = if emissive {
-            shade(base, 1.0, lt.afog, lt.fog * 0.4)
-        } else {
-            shade(base, lt.bright * lit(nx, -ny, nz), lt.afog, lt.fog)
+        if let Some(t) = &self.texture {
+            t.update(&self.image);
+            draw_texture_ex(t, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(screen_width(), screen_height())), ..Default::default() });
+        }
+    }
+
+    /// Gambar dunia ke buffer resolusi rendah (tanpa menampilkannya).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_world(&mut self, map: &Map, cam: &Camera, atm: &Atmosphere, sprites: &[SpriteDraw], torch: bool, range: f32, time: f32, hand: bool) {
+        let outdoor = atm.theme != 0;
+        let key = map_key(map, atm.theme);
+        if self.scene.as_ref().map_or(true, |s| s.key != key) {
+            self.scene = Some(build_scene(map, atm));
+        }
+        let scene = match &self.scene {
+            Some(s) => s,
+            None => return,
         };
-        draw_triangle(q[0], q[1], q[2], col);
-        draw_triangle(q[0], q[2], q[3], col);
-    }
-}
-
-pub fn render(
-    map: &Map,
-    cam: &Camera,
-    atm: &Atmosphere,
-    sprites: &mut Vec<SpriteDraw>,
-    torch: bool,
-    range: f32,
-    time: f32,
-    columns: usize,
-) {
-    let sw = screen_width();
-    let sh = screen_height();
-    let horizon = sh * 0.5;
-    let flicker = 1.0 + (time * 7.0).sin() * 0.04 + (time * 23.0).sin() * 0.03;
-    let n = columns.max(40);
-    let cw = sw / n as f32;
-    let dir = cam.dir();
-    let plane = cam.plane();
-    let lowfx = n < 140;
-    let theme = atm.theme;
-    let outdoor = theme != 0;
-
-    draw_rectangle(0.0, 0.0, sw, sh, rgb(tint(atm.fog, 0.2)));
-
-    // ---------- Lantai: grid warna halus ----------
-    let fcols = (n / 2).clamp(30, 110);
-    let ystep = (sh / 46.0).max(6.0);
-    let mut ys: Vec<f32> = Vec::new();
-    let mut yy = horizon;
-    while yy < sh {
-        ys.push(yy);
-        yy += ystep;
-    }
-    ys.push(sh);
-    let fcw = sw / fcols as f32;
-    draw_grid(fcols, sw, &ys, |x, y, i| {
-        let rd = 0.5 * sh / (y - horizon).max(1.0);
-        let fogt = fog_factor(rd, atm.fog_density);
-        let cx = 2.0 * (i as f32) / fcols as f32 - 1.0;
-        let _ = (x, fcw);
-        let wx = cam.pos.x + (dir.x + plane.x * cx) * rd;
-        let wy = cam.pos.y + (dir.y + plane.y * cx) * rd;
-        let cxa = cx.abs();
+        let c = &mut self.canvas;
+        let max_dist = if outdoor { MAX_DIST } else { 30.0 };
+        let density = if outdoor { atm.fog_density } else { atm.fog_density * 0.6 };
+        c.begin(atm.fog, density, max_dist, torch, range);
+        let lift = if outdoor { scene.ground(cam.pos.x, cam.pos.y) } else { 0.0 };
+        let view = View { pos: [cam.pos.x, lift + EYE, cam.pos.y], s: cam.angle.sin(), c: cam.angle.cos() };
         if outdoor {
-            let (m, fl) = ground(theme, wx, wy, time);
-            match fl {
-                1 => shade([255, 95, 15], 0.8 + 0.2 * (time * 2.0 + wx * 3.0).sin(), atm.fog, fogt * 0.6),
-                2 => shade(mixc([10, 12, 10], tint(atm.fog, 0.6), 0.25 + 0.3 * (1.0 - cxa)), 0.9, atm.fog, fogt),
-                3 => shade([190, 245, 255], 0.9, atm.fog, fogt),
-                4 => shade([60, 240, 200], 0.9, atm.fog, fogt),
-                _ => {
-                    let b = brightness(rd, atm, torch, range, cxa, flicker).max(0.05) * m * 1.15;
-                    shade(atm.floor, b, atm.fog, fogt)
-                }
-            }
+            draw_sky(c, atm, cam.angle, time);
         } else {
-            let sx = wx * 2.0;
-            let sy = wy * 2.0;
-            let tx = sx.floor() as i32;
-            let ty = sy.floor() as i32;
-            let mut m = if (tx + ty) & 1 == 0 { 1.0 } else { 0.9 };
-            if fr(sx) < 0.05 || fr(sy) < 0.05 {
-                m = 0.6;
+            for i in 0..c.w * c.h {
+                c.rgba[i * 4..i * 4 + 4].copy_from_slice(&[6, 8, 12, 255]);
             }
-            if hash2(tx * 7 + 3, ty * 13 + 5) < 0.12 {
-                m *= 0.8;
-            }
-            let b = brightness(rd, atm, torch, range, cxa, flicker).max(0.04) * m * 1.15;
-            shade(atm.floor, b, atm.fog, fogt)
         }
-    });
 
-    // ---------- Langit (planet) atau langit-langit (pesawat) ----------
-    if outdoor {
-        draw_sky(atm, cam, sw, sh, horizon, time, lowfx);
-    } else {
-        let mut cys: Vec<f32> = Vec::new();
-        let mut y2 = horizon;
-        while y2 > 0.0 {
-            cys.push(y2);
-            y2 -= ystep * 1.3;
+        // ---------- geometri statis ----------
+        let radius = CHUNK as f32 * 0.75 + 2.0;
+        for (i, chunk) in scene.chunks.iter().enumerate() {
+            let cx = ((i % scene.cw) as f32 + 0.5) * CHUNK as f32;
+            let cz = ((i / scene.cw) as f32 + 0.5) * CHUNK as f32;
+            let p = view.cam([cx, 0.0, cz]);
+            if p[2] < -radius || p[2] > max_dist + radius || p[0].abs() > p[2].max(0.0) * FOV_T + radius * 1.6 {
+                continue;
+            }
+            for t in chunk {
+                view.draw(c, t);
+            }
         }
-        cys.push(0.0);
-        draw_grid(fcols, sw, &cys, |_x, y, i| {
-            let rd = 0.5 * sh / (horizon - y).max(1.0);
-            let fogt = fog_factor(rd, atm.fog_density);
-            let cx = 2.0 * (i as f32) / fcols as f32 - 1.0;
-            let wx = cam.pos.x + (dir.x + plane.x * cx) * rd;
-            let wy = cam.pos.y + (dir.y + plane.y * cx) * rd;
-            let tx = wx.floor() as i32;
-            let ty = wy.floor() as i32;
-            let fx = fr(wx);
-            let fy = fr(wy);
-            let lamp = tx.rem_euclid(3) == 1 && ty.rem_euclid(3) == 1 && fx > 0.2 && fx < 0.8 && fy > 0.3 && fy < 0.7 && hash2(tx, ty) > 0.35;
-            if lamp {
-                shade(tint(atm.fog, 1.8), 0.95, atm.fog, fogt * 0.6)
-            } else {
-                let mut m = 1.0;
-                if fx < 0.05 || fy < 0.05 {
-                    m = 0.6;
+
+        // ---------- makhluk, barang, perabot ----------
+        let amb = if outdoor { atm.ambient } else { atm.ambient * 1.4 };
+        let mut b = Builder::new(amb.max(0.42) * 1.05, 0.7);
+        for s in sprites {
+            let rel = view.cam([s.pos.x, 0.0, s.pos.y]);
+            if rel[2] < -1.5 || rel[2] > max_dist * 0.85 || rel[0].abs() > rel[2].max(0.0) * FOV_T + 2.5 {
+                continue;
+            }
+            let gy = scene.ground(s.pos.x, s.pos.y);
+            let phase = s.pos.x * 1.7 + s.pos.y * 2.3;
+            b.tris.clear();
+            // bayangan bulat
+            b.place([s.pos.x, gy + 0.015, s.pos.y], 0.0, s.size);
+            let shadow = mat([14, 8, 8], T_FLAT);
+            for k in 0..8 {
+                let a0 = k as f32 / 8.0 * 2.0 * PI;
+                let a1 = (k + 1) as f32 / 8.0 * 2.0 * PI;
+                let p = [b.world([0.0, 0.0, 0.0]), b.world([a0.cos() * 0.42, 0.0, a0.sin() * 0.42]), b.world([a1.cos() * 0.42, 0.0, a1.sin() * 0.42])];
+                b.tri_world(p, [[0.0; 2]; 3], shadow, None);
+            }
+            let bob = if s.shape == 4 { (time * 2.4 + phase).sin() * 0.07 } else { 0.0 };
+            b.place([s.pos.x, gy + s.lift + bob, s.pos.y], s.yaw, s.size * 1.3);
+            let blink = s.shape <= 4 && (time * 0.55 + phase).sin() > 0.985;
+            models::build(s.shape, s.color, s.eye, time, phase, blink, &mut b);
+            for t in &b.tris {
+                view.draw(c, t);
+            }
+        }
+        if !outdoor {
+            for (ch, pos) in &map.stations {
+                let (yaw, dx, dz) = wall_side(map, *pos);
+                b.tris.clear();
+                b.place([pos.x + dx * 0.3, 0.0, pos.y + dz * 0.3], yaw, 1.0);
+                models::build_station(*ch, time, &mut b);
+                for t in &b.tris {
+                    view.draw(c, t);
                 }
-                if ty.rem_euclid(3) == 0 {
-                    m *= 0.85;
-                }
-                let b = brightness(rd, atm, torch, range, cx.abs(), flicker).max(0.04) * m * 0.9;
-                shade(atm.ceiling, b, atm.fog, fogt)
-            }
-        });
-    }
-
-    // ---------- Dinding: kolom bergradasi halus ----------
-    let mut zbuf = vec![0.0f32; n];
-    let mut walls: Vec<Vec<Vertex>> = Vec::with_capacity(n);
-    for c in 0..n {
-        let cx = 2.0 * (c as f32 + 0.5) / n as f32 - 1.0;
-        let ray = V2::new(dir.x + plane.x * cx, dir.y + plane.y * cx);
-        let hit = cast(map, cam.pos, ray);
-        zbuf[c] = hit.dist;
-        let line_h = sh / hit.dist;
-        let wall_h = if outdoor { line_h * 0.72 } else { line_h };
-        let y0 = horizon + line_h * 0.5 - wall_h;
-        let hx = cam.pos.x + ray.x * hit.dist;
-        let hy = cam.pos.y + ray.y * hit.dist;
-        let seed = if hit.side {
-            (hy.round() as i32) * 131 + hx.floor() as i32
-        } else {
-            (hx.round() as i32) * 131 + hy.floor() as i32
-        };
-        let kind = ((hit.cell.max(1) - 1) as usize) % 4;
-        let base = atm.walls[kind];
-        let mut b = brightness(hit.dist, atm, torch, range, cx.abs(), flicker);
-        if hit.side {
-            b *= 0.8;
-        }
-        let fog = fog_factor(hit.dist, atm.fog_density);
-        let x = c as f32 * cw;
-        let rows: usize = if lowfx { 3 } else { (wall_h / 8.0).clamp(4.0, 14.0) as usize };
-        let th = wall_h / rows as f32;
-        let mut cols: Vec<Color> = Vec::with_capacity(rows);
-        for r in 0..rows {
-            let v = (r as f32 + 0.5) / rows as f32;
-            let (m, fl) = if outdoor && (kind == 0 || kind == 3) {
-                outdoor_tex(theme, hit.wall_x, v, seed)
-            } else {
-                wall_tex(kind, hit.wall_x, v, seed)
-            };
-            let ao = 0.7 + 0.3 * (v.min(1.0 - v) * 5.0).min(1.0);
-            cols.push(match fl {
-                1 => shade([90, 225, 235], 0.85, atm.fog, fog),
-                2 => shade([215, 130, 40], (b * m).max(0.12), atm.fog, fog),
-                3 => shade([255, 110, 20], 0.9, atm.fog, fog * 0.5),
-                4 => shade([200, 255, 255], 0.9, atm.fog, fog),
-                _ => shade(base, b * m * ao, atm.fog, fog),
-            });
-        }
-        let mut verts: Vec<Vertex> = Vec::with_capacity((rows + 1) * 2);
-        for bi in 0..=rows {
-            let col = if bi == 0 {
-                cols[0]
-            } else if bi == rows {
-                cols[rows - 1]
-            } else {
-                lerpc(cols[bi - 1], cols[bi], 0.5)
-            };
-            let yv = (y0 + bi as f32 * th).clamp(0.0, sh);
-            verts.push(Vertex::new(x, yv, 0.0, 0.0, 0.0, col));
-            verts.push(Vertex::new(x + cw + 1.0, yv, 0.0, 0.0, 0.0, col));
-        }
-        draw_wall_mesh(&verts);
-        walls.push(verts);
-    }
-
-    // ---------- Monster & benda 3D (jauh -> dekat) ----------
-    let inv_det = 1.0 / (plane.x * dir.y - dir.x * plane.y);
-    sprites.sort_by(|a, b| {
-        let da = a.pos.dist(cam.pos);
-        let db = b.pos.dist(cam.pos);
-        db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut parts: Vec<Part> = Vec::with_capacity(64);
-    for s in sprites.iter() {
-        let rel = s.pos - cam.pos;
-        let tx = inv_det * (dir.y * rel.x - dir.x * rel.y);
-        let ty = inv_det * (-plane.y * rel.x + plane.x * rel.y);
-        if ty < 0.2 || ty > 26.0 {
-            continue;
-        }
-        let creature = s.shape <= 4;
-        let phase = s.pos.x * 1.7 + s.pos.y * 2.3;
-        let scr_x = sw * 0.5 * (1.0 + tx / ty);
-        let unit = sh / ty;
-        let bob_amp = if s.shape == 4 { 0.06 } else { 0.02 };
-        let bob = if creature { (time * 2.4 + phase).sin() * bob_amp * unit } else { 0.0 };
-        let hpx = unit * s.size * 1.25;
-        if scr_x < -hpx || scr_x > sw + hpx {
-            continue;
-        }
-        let floor_y = horizon + unit * 0.5;
-        let bottom = floor_y - s.lift * unit - bob;
-        let fog = fog_factor(ty, atm.fog_density);
-        let bright = brightness(ty, atm, torch, range, (tx / ty).abs().min(1.0), flicker).max(0.16);
-        let lt = Lite { bright, fog, afog: atm.fog };
-        // bayangan di tanah
-        draw_ellipse(scr_x, floor_y - s.lift * unit * 0.0, hpx * 0.32, hpx * 0.07, 0.0, Color::new(0.0, 0.0, 0.0, 0.35 * (1.0 - fog)));
-        parts.clear();
-        build_model(s.shape, time, phase, &mut parts);
-        let yaw = if creature { (time * 0.6 + phase).sin() * 0.55 } else { 0.0 };
-        let (cyw, syw) = (yaw.cos(), yaw.sin());
-        // urutkan jauh -> dekat setelah rotasi
-        parts.sort_by(|a, b| {
-            let za = -a.c[0] * syw + a.c[2] * cyw;
-            let zb = -b.c[0] * syw + b.c[2] * cyw;
-            za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let seg = if ty > 12.0 || lowfx { 8 } else { 14 };
-        let blink = creature && (time * 0.55 + phase).sin() > 0.985;
-        for p in parts.iter() {
-            let mut base = part_base(p.col, s.color, s.eye);
-            if p.col == 3 && blink {
-                base = tint(s.color, 0.4);
-            }
-            let emissive = (p.col == 3 && !blink) || p.col == 4 || p.col == 7;
-            match p.k {
-                PK::E => {
-                    let xr = p.c[0] * cyw + p.c[2] * syw;
-                    let zr = -p.c[0] * syw + p.c[2] * cyw;
-                    let px = scr_x + xr * hpx;
-                    let py = bottom - (p.c[1] * 0.98 - zr * 0.15) * hpx;
-                    let rx = p.r[0] * hpx;
-                    let ry = p.r[1] * hpx;
-                    if rx < 0.5 && ry < 0.5 {
-                        continue;
-                    }
-                    draw_ellipsoid(px, py, rx, ry, base, emissive, &lt, seg);
-                }
-                PK::B => draw_box(p, yaw, scr_x, bottom, hpx, base, emissive, &lt),
             }
         }
-        // gambar ulang dinding yang lebih dekat dari objek ini (oklusi)
-        let c0 = ((scr_x - hpx) / cw).floor().max(0.0) as usize;
-        let c1 = (((scr_x + hpx) / cw).ceil().max(0.0) as usize).min(n);
-        for c in c0..c1 {
-            if zbuf[c] < ty {
-                draw_wall_mesh(&walls[c]);
-            }
+        c.outline();
+        draw_weather(c, atm.theme, time);
+        if hand {
+            draw_hand(c, torch, time);
         }
+        c.grade();
     }
 
-    // ---------- Efek layar ----------
-    let motes = if lowfx { 0 } else { (n / 8).min(48) };
-    for i in 0..motes {
-        let h1 = hash2(i as i32, 1);
-        let h2 = hash2(i as i32, 2);
-        let px = (h1 * sw + time * (6.0 + 14.0 * h2)).rem_euclid(sw);
-        let py = (h2 * sh + (time * 0.8 + i as f32).sin() * 10.0).rem_euclid(sh);
-        let f = tint(atm.fog, 1.4);
-        draw_circle(px, py, 1.3, Color::from_rgba(f[0], f[1], f[2], 70));
+    /// Gambar dunia lalu tampilkan memenuhi layar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(&mut self, map: &Map, cam: &Camera, atm: &Atmosphere, sprites: &[SpriteDraw], torch: bool, range: f32, time: f32, height: usize, hand: bool) {
+        self.resize(height);
+        self.draw_world(map, cam, atm, sprites, torch, range, time, hand);
+        self.present();
     }
-    draw_weather(theme, sw, sh, time, lowfx);
-    if torch {
-        for k in 0..3 {
-            let r = sh * (0.20 + 0.12 * k as f32);
-            draw_circle(sw * 0.5, horizon, r, Color::new(1.0, 0.95, 0.80, 0.035));
+}
+
+fn draw_vignette(c: &mut Canvas, station: char, time: f32) {
+    let shop = station == 'K';
+    c.begin([16, 8, 8], 0.04, 20.0, false, 1.0);
+    for p in c.rgba.chunks_mut(4) {
+        p.copy_from_slice(&[16, 8, 8, 255]);
+    }
+    // bingkai agar perabot selebar kira-kira 1.8 unit selalu muat
+    let dist = 2.1f32;
+    c.focal = (c.w as f32 * dist / 1.85).min(c.h as f32 * dist / 1.75);
+    c.horizon = c.h as f32 * 0.5;
+    let mid = if shop { 0.9 } else { 0.85 };
+    let view = View { pos: [0.0, mid, -dist], s: 1.0, c: 0.0 };
+    let mut b = Builder::new(0.62, 0.5);
+    let wall = if shop { mat([104, 52, 40], T_WOOD) } else if station == 'B' { mat([70, 92, 96], T_GRATE) } else { mat([96, 88, 76], T_GRATE) };
+    b.quad([[-3.0, 0.0, 0.45], [3.0, 0.0, 0.45], [3.0, 3.0, 0.45], [-3.0, 3.0, 0.45]], 6.0, 3.0, wall);
+    b.quad([[-3.0, 0.0, -1.6], [3.0, 0.0, -1.6], [3.0, 0.0, 0.45], [-3.0, 0.0, 0.45]], 6.0, 2.0, mat([80, 66, 58], T_METAL));
+    for x in [-1.05f32, 1.05] {
+        b.tube([x, 0.0, 0.3], [x, 2.6, 0.3], 0.06, 0.06, 6, mat([128, 84, 52], T_STRIPE), false);
+        b.ell([x * 0.82, 1.45, 0.2], [0.06, 0.09, 0.06], glow([255, 190, 96]));
+    }
+    b.place([0.0, 0.0, 0.0], -PI / 2.0, 1.0);
+    models::build_station(station, time, &mut b);
+    for t in &b.tris {
+        view.draw(c, t);
+    }
+    c.outline();
+    c.grade();
+}
+
+/// Arah perabot: membelakangi dinding terdekat. Mengembalikan (yaw, geser x, geser z).
+fn wall_side(map: &Map, p: V2) -> (f32, f32, f32) {
+    let (x, z) = (p.x as i32, p.y as i32);
+    for (dx, dz) in [(1, 0), (0, -1), (0, 1), (-1, 0)] {
+        if map.solid(x + dx, z + dz) {
+            let yaw = (-dz as f32).atan2(-dx as f32);
+            return (yaw, dx as f32, dz as f32);
         }
     }
-    // vinyet halus: gradasi tepi
-    let vg = Color::new(0.0, 0.0, 0.0, 0.38);
-    let vz = Color::new(0.0, 0.0, 0.0, 0.0);
-    quad_v(0.0, 0.0, sw, sh * 0.16, vg, vz);
-    quad_v(0.0, sh - sh * 0.16, sw, sh * 0.16, vz, vg);
-    let side = sw * 0.07;
-    let ml = Mesh {
-        vertices: vec![
-            Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, vg),
-            Vertex::new(side, 0.0, 0.0, 0.0, 0.0, vz),
-            Vertex::new(side, sh, 0.0, 0.0, 0.0, vz),
-            Vertex::new(0.0, sh, 0.0, 0.0, 0.0, vg),
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        texture: None,
-    };
-    draw_mesh(&ml);
-    let mr = Mesh {
-        vertices: vec![
-            Vertex::new(sw, 0.0, 0.0, 0.0, 0.0, vg),
-            Vertex::new(sw - side, 0.0, 0.0, 0.0, 0.0, vz),
-            Vertex::new(sw - side, sh, 0.0, 0.0, 0.0, vz),
-            Vertex::new(sw, sh, 0.0, 0.0, 0.0, vg),
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        texture: None,
-    };
-    draw_mesh(&mr);
+    (PI, 0.0, 0.0)
+}
 
-    // ---------- Senter genggam (model halus) ----------
-    let u = sh / 100.0;
-    let bx0 = sw * 0.66 + (time * 1.7).sin() * u * 0.4;
-    let by0 = sh - 36.0 * u + (time * 3.4).sin().abs() * u * 0.5;
-    let metal_d = Color::from_rgba(30, 34, 40, 255);
-    let metal_m = Color::from_rgba(120, 130, 142, 255);
-    let metal_l = Color::from_rgba(70, 78, 88, 255);
-    quad_h3(bx0 - 4.0 * u, by0 + 6.0 * u, 8.0 * u, 34.0 * u, metal_d, metal_m, metal_d);
-    quad_h3(bx0 - 6.0 * u, by0, 12.0 * u, 8.0 * u, metal_d, metal_l, metal_d);
-    quad_h3(bx0 - 4.0 * u, by0 + 20.0 * u, 8.0 * u, 1.2 * u, Color::from_rgba(20, 150, 160, 255), Color::from_rgba(90, 230, 240, 255), Color::from_rgba(20, 150, 160, 255));
-    let lens = if torch { Color::from_rgba(255, 244, 205, 255) } else { Color::from_rgba(60, 70, 78, 255) };
-    draw_ellipse(bx0, by0, 5.2 * u, 1.8 * u, 0.0, lens);
-    if torch {
-        draw_circle(bx0, by0, 9.0 * u, Color::new(1.0, 0.95, 0.75, 0.10));
+/// Senter multifungsi di tangan (ruang kamera).
+fn draw_hand(c: &mut Canvas, torch: bool, time: f32) {
+    c.clear_depth();
+    let mut b = Builder::new(0.62, 0.55);
+    let body = models::mat([188, 126, 38], T_METAL);
+    let dark = models::mat([48, 50, 56], T_METAL);
+    let glove = models::mat([74, 66, 52], T_SKIN);
+    let bob = (time * 1.7).sin() * 0.004;
+    // koordinat: x kanan, y atas, z depan
+    let (x, y) = (0.30 + bob, -0.225 + bob);
+    // jauhkan sedikit dari mata agar tidak menutupi layar
+    let push = 0.17;
+    b.bx([x, y, 0.56], [0.05, 0.048, 0.13], body);
+    b.bx([x, y + 0.06, 0.54], [0.032, 0.014, 0.09], dark);
+    b.tube([x, y, 0.69], [x - 0.008, y + 0.004, 0.76], 0.042, 0.055, 8, dark, false);
+    let lens = if torch { glow([255, 244, 200]) } else { dark };
+    b.tube([x - 0.008, y + 0.004, 0.752], [x - 0.008, y + 0.004, 0.757], 0.044, 0.044, 8, lens, true);
+    b.bx([x - 0.053, y + 0.008, 0.52], [0.004, 0.016, 0.05], glow([80, 230, 220]));
+    b.tube([x + 0.01, y - 0.05, 0.5], [x + 0.03, y - 0.15, 0.47], 0.038, 0.042, 6, dark, true);
+    b.ell([x + 0.022, y - 0.09, 0.49], [0.062, 0.055, 0.06], glove);
+    b.tube([x + 0.04, y - 0.11, 0.46], [x + 0.2, y - 0.25, 0.3], 0.055, 0.085, 7, models::mat([150, 96, 36], T_SKIN), false);
+    for t in &b.tris {
+        let v = [0, 1, 2].map(|i| CV { x: t.p[i][0], y: t.p[i][1], z: t.p[i][2] + push, u: t.uv[i][0], v: t.uv[i][1], l: t.l[i] });
+        c.triangle(&v, &t.mat);
     }
-    let glove = Color::from_rgba(44, 48, 42, 255);
-    let glove_l = Color::from_rgba(80, 86, 74, 255);
-    draw_ellipse(bx0, by0 + 30.0 * u, 8.5 * u, 9.0 * u, 0.0, glove);
-    for k in 0..4 {
-        let fy = by0 + 17.0 * u + k as f32 * 4.6 * u;
-        draw_ellipse(bx0 - 5.0 * u, fy, 3.4 * u, 2.3 * u, 0.0, glove);
-        draw_ellipse(bx0 - 5.6 * u, fy - 0.6 * u, 1.6 * u, 0.9 * u, 0.0, glove_l);
-    }
-    draw_ellipse(bx0 + 6.5 * u, by0 + 24.0 * u, 3.0 * u, 5.0 * u, 0.0, glove);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planets::{ship, ship_map, ALL_PLANETS};
 
     #[test]
-    fn models_build_for_all_shapes() {
-        for s in 0..9u8 {
-            let mut v = Vec::new();
-            build_model(s, 1.0, 0.5, &mut v);
-            assert!(!v.is_empty(), "model {} kosong", s);
-            for p in &v {
-                assert!(p.r[0] > 0.0 && p.r[1] > 0.0 && p.r[2] > 0.0);
-                assert!(p.c[1] > -0.2 && p.c[1] < 1.4, "model {} di luar bounding", s);
-            }
+    fn every_map_builds_and_renders() {
+        let mut maps: Vec<(Map, Atmosphere)> = ALL_PLANETS.iter().map(|p| (p.map(), p.def().atm)).collect();
+        maps.push((ship_map(), ship::atmosphere()));
+        for (map, atm) in maps {
+            let mut r = Renderer::new();
+            r.canvas = Canvas::new(160, 90);
+            let cam = Camera { pos: map.spawn, angle: 0.3 };
+            r.draw_world(&map, &cam, &atm, &[], true, 8.0, 1.0, true);
+            assert!(r.canvas.depth.iter().any(|d| *d > 0.0));
         }
     }
 

@@ -61,34 +61,17 @@ impl MenuState {
     }
 }
 
-fn backdrop(t: f32) {
-    let sw = screen_width();
-    let sh = screen_height();
-    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.01, 0.02, 0.05, 1.0));
-    for i in 0..90 {
-        let fi = i as f32;
-        let x = ((fi * 97.13).sin() * 0.5 + 0.5) * sw;
-        let y = ((fi * 53.71).cos() * 0.5 + 0.5) * sh;
-        let tw = 0.4 + 0.6 * ((t * 1.5 + fi).sin() * 0.5 + 0.5);
-        let s = (if i % 7 == 0 { 3.0 } else { 2.0 }) * u();
-        draw_rectangle(x, y, s, s, Color::new(0.7, 0.85, 1.0, tw * 0.8));
-    }
-    // planet pixelado
-    let px = sw * 0.82;
-    let py = sh * 0.78;
-    for r in (1..8).rev() {
-        let rad = r as f32 * 12.0 * u();
-        let sh_ = 0.15 + 0.07 * (8 - r) as f32;
-        draw_circle(px, py, rad, Color::new(0.45 * sh_ * 2.0, 0.18 * sh_ * 2.0, 0.12 * sh_ * 2.0, 1.0));
-    }
+/// Gelapkan pemandangan 3D di belakang menu agar tulisan terbaca.
+fn backdrop() {
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.04, 0.02, 0.02, 0.55));
 }
 
 fn title(t: f32, lang: u8) {
     let sw = screen_width();
     let k = u();
     let glow = 0.75 + 0.25 * (t * 2.0).sin();
-    text_c("PALZzzyy COMPANY", sw * 0.5 + 2.0, 42.0 * k + 2.0, 40.0 * k, Color::new(0.0, 0.3, 0.4, 1.0));
-    text_c("PALZzzyy COMPANY", sw * 0.5, 42.0 * k, 40.0 * k, Color::new(0.25 * glow, 0.9 * glow, 1.0 * glow, 1.0));
+    text_c("PALZzzyy COMPANY", sw * 0.5 + 2.0, 42.0 * k + 2.0, 40.0 * k, Color::new(0.25, 0.08, 0.0, 1.0));
+    text_c("PALZzzyy COMPANY", sw * 0.5, 42.0 * k, 40.0 * k, Color::new(1.0 * glow, 0.58 * glow, 0.16 * glow, 1.0));
     text_c(tr(lang, "Space Horror  -  Eksplorasi  -  Bisnis Makanan Alien", "Space Horror  -  Exploration  -  Alien Food Business"), sw * 0.5, 72.0 * k, 14.0 * k, c_dim());
 }
 
@@ -114,7 +97,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 
 pub fn draw(m: &mut MenuState, s: &mut Settings, tap: Option<Vec2>) -> Option<MenuAction> {
     m.t += get_frame_time();
-    backdrop(m.t);
+    backdrop();
     let lang = s.language;
     let k = u();
     let top = 96.0 * k;

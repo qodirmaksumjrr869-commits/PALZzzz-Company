@@ -1,31 +1,31 @@
 //! Interior pesawat. Huruf = stasiun interaktif:
 //! C cockpit, G storage, F food processing, B laboratory, K marketplace,
 //! M mission terminal, E equipment room, U upgrade station, R rest area.
+//! Dinding: # logam, % pipa, = peti kargo, & jendela antariksa.
 use crate::engine::lighting::Atmosphere;
 
 pub const MAP: &str = r"
-########################
-#C....#G....#F....#B...#
-#.....#.....#.....#....#
-#.....#.....#.....#....#
-###.#####.#####.####.###
+#########&&&&&&#########
+#..G.......F.......B...#
 #......................#
-#......................#
-###.#####.#####.####.###
-#K....#M....#E....#U..R#
-#.....#.....#.....#....#
-#.....#.....#.....#....#
+#....==..........==....#
+#......................&
+#.....................C&
+#......................&
+#....==..........==....#
+#......................&
+#..K....M....E....U...R#
 ########################
 ";
 
 pub fn atmosphere() -> Atmosphere {
     Atmosphere {
-        ceiling: [18, 24, 34],
-        floor: [30, 36, 48],
-        fog: [10, 16, 26],
-        fog_density: 0.03,
-        ambient: 0.42,
-        walls: [[90, 105, 125], [60, 80, 110], [110, 100, 90], [50, 60, 80]],
+        ceiling: [78, 62, 52],
+        floor: [104, 90, 80],
+        fog: [22, 16, 14],
+        fog_density: 0.05,
+        ambient: 0.55,
+        walls: [[140, 108, 88], [132, 92, 54], [120, 110, 100], [50, 60, 80]],
         theme: 0,
     }
 }

@@ -1,8 +1,8 @@
 [package]
 name = "company"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "PALZzzyy Company - Space Horror pseudo-3D (raycasting) game written in Rust"
+description = "PALZzzyy Company - Space Horror 3D pixel-art game written in Rust"
 license = "MIT"
 
 [dependencies]
@@ -21,8 +21,8 @@ codegen-units = 1
 [package.metadata.android]
 package_name = "com.palzzzyy.company"
 label = "PALZzzyy Company"
-version_code = 1
-version_name = "0.1.0"
+version_code = 2
+version_name = "0.2.0"
 assets = "assets"
 res = "android_res"
 icon = "@mipmap/ic_launcher"

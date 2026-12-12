@@ -64,6 +64,50 @@ fn hit(lay: &[Btn], p: Vec2) -> Option<B> {
     None
 }
 
+/// Ikon garis untuk tombol aksi. `false` bila tombol hanya berupa teks.
+fn icon(b: B, c: Vec2, r: f32, col: Color) -> bool {
+    let k = r / 32.0;
+    let t = 3.0 * k;
+    let l = |x0: f32, y0: f32, x1: f32, y1: f32| draw_line(c.x + x0 * k, c.y + (y0 - 4.0) * k, c.x + x1 * k, c.y + (y1 - 4.0) * k, t, col);
+    match b {
+        B::Sprint => {
+            draw_circle(c.x + 5.0 * k, c.y - 18.0 * k, 4.0 * k, col);
+            l(3.0, -8.0, -3.0, 3.0);
+            l(2.0, -6.0, 12.0, -2.0);
+            l(2.0, -6.0, -9.0, -5.0);
+            l(-3.0, 3.0, 7.0, 7.0);
+            l(7.0, 7.0, 5.0, 16.0);
+            l(-3.0, 3.0, -8.0, 12.0);
+            l(-8.0, 12.0, -16.0, 11.0);
+        }
+        B::Interact => {
+            for x in [-8.0f32, -2.0, 4.0] {
+                l(x, -14.0, x, 2.0);
+            }
+            l(10.0, -9.0, 10.0, 6.0);
+            l(-8.0, 2.0, -8.0, 8.0);
+            l(-8.0, 8.0, -2.0, 14.0);
+            l(-2.0, 14.0, 6.0, 14.0);
+            l(6.0, 14.0, 10.0, 6.0);
+            l(-8.0, 6.0, -15.0, -1.0);
+        }
+        B::Attack => {
+            l(-10.0, 8.0, 10.0, -12.0);
+            l(-12.0, -2.0, 0.0, 10.0);
+            l(-10.0, 8.0, -14.0, 12.0);
+        }
+        B::Flash => {
+            l(-12.0, 8.0, 0.0, -4.0);
+            l(-2.0, -10.0, 6.0, -2.0);
+            l(6.0, -12.0, 12.0, -18.0);
+            l(2.0, -15.0, 3.0, -20.0);
+            l(10.0, -8.0, 16.0, -8.0);
+        }
+        _ => return false,
+    }
+    true
+}
+
 pub struct Controls {
     joy_id: Option<u64>,
     joy_origin: Vec2,
@@ -236,13 +280,18 @@ impl Controls {
         draw_circle(base.x, base.y, 60.0 * s, Color::new(1.0, 1.0, 1.0, a * 0.4));
         draw_circle_lines(base.x, base.y, 60.0 * s, 2.0, Color::new(1.0, 1.0, 1.0, a + 0.1));
         let knob = base + self.joy_vec * (60.0 * s);
-        draw_circle(knob.x, knob.y, 24.0 * s, Color::new(0.25, 0.9, 1.0, a + 0.2));
+        draw_circle(knob.x, knob.y, 24.0 * s, Color::new(1.0, 1.0, 1.0, a));
         for b in layout(scale) {
             let active = b.b == B::Sprint && self.sprint_id.is_some();
-            let fill = if active { Color::new(0.25, 0.9, 1.0, 0.5) } else { Color::new(0.0, 0.0, 0.0, 0.35) };
+            let fill = if active { Color::new(1.0, 0.56, 0.16, 0.55) } else { Color::new(0.0, 0.0, 0.0, 0.28) };
             draw_circle(b.c.x, b.c.y, b.r, fill);
-            draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, c_accent());
-            text_c(b.label, b.c.x, b.c.y, (b.r * 0.55).min(u() * 15.0), WHITE);
+            draw_circle_lines(b.c.x, b.c.y, b.r, 2.0, Color::new(1.0, 1.0, 1.0, 0.7));
+            let ink = Color::new(1.0, 1.0, 1.0, 0.92);
+            if icon(b.b, b.c, b.r, ink) {
+                text_c(b.label, b.c.x, b.c.y + b.r * 0.62, (b.r * 0.32).min(u() * 10.0), ink);
+            } else {
+                text_c(b.label, b.c.x, b.c.y, (b.r * 0.55).min(u() * 15.0), c_accent());
+            }
         }
     }
 }

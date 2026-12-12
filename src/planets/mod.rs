@@ -111,6 +111,8 @@ impl Map {
                     '=' => 2,
                     '%' => 3,
                     '&' => 4,
+                    // badan pesawat pendarat: hanya tabrakan, digambar sebagai model
+                    'X' if !ship => 5,
                     '.' => 0,
                     other => {
                         if ship {
@@ -197,6 +199,9 @@ mod tests {
             assert_eq!(reachable(&m), floors, "{:?} punya area terpisah", p);
             assert!(m.aliens.len() >= 6, "{:?} sarang alien kurang", p);
             assert!(m.loot.len() >= 10, "{:?} loot kurang", p);
+            // lapangan luas: sebagian besar petak bisa dijelajahi
+            assert!(floors * 100 / m.cells.len() >= 70, "{:?} kurang lapang", p);
+            assert!(m.aliens.iter().all(|a| a.dist(m.spawn) >= 18.0), "{:?} alien terlalu dekat spawn", p);
             let d = p.def();
             assert!(!d.species.is_empty());
             assert!(!d.loot.is_empty());
@@ -207,6 +212,11 @@ mod tests {
     fn ship_map_valid() {
         let m = ship_map();
         assert_eq!(m.stations.len(), 9);
+        for (i, a) in m.stations.iter().enumerate() {
+            for b in &m.stations[i + 1..] {
+                assert!(a.1.dist(b.1) >= 3.0, "stasiun {} dan {} terlalu dekat", a.0, b.0);
+            }
+        }
         assert!(!m.solid(m.spawn.x as i32, m.spawn.y as i32));
         let floors = m.cells.iter().filter(|c| **c == 0).count();
         assert_eq!(reachable(&m), floors);

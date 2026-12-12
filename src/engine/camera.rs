@@ -1,7 +1,7 @@
 use crate::common::V2;
 
-/// Lebar bidang pandang (tan(fov/2)); 0.66 ~ 66 derajat.
-pub const FOV_T: f32 = 0.66;
+/// Lebar bidang pandang (tan(fov/2)); 0.82 ~ 79 derajat horizontal.
+pub const FOV_T: f32 = 0.82;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
