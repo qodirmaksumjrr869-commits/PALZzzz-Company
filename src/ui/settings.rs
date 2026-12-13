@@ -132,6 +132,23 @@ pub fn draw(s: &mut Settings, tap: Option<Vec2>) -> bool {
         s.auto_aim = !s.auto_aim;
     }
 
+    // nickname: tombol - + untuk memilih, atau ketik langsung (keyboard)
+    const NICKS: [&str; 16] = ["Pilot", "Kapten", "Navigator", "Teknisi", "Penjelajah", "Pemburu", "Ranger", "Montir", "Astro", "Nova", "Comet", "Orion", "Zeta", "Rocket", "Pixel", "Falcon"];
+    let shown = if s.name.is_empty() { "Pilot".to_string() } else { s.name.clone() };
+    let d = stepper("Nickname", &shown, x2, y0 + rh * 5.0, colw, tap);
+    if d != 0 {
+        let cur = NICKS.iter().position(|n| *n == s.name).unwrap_or(0) as i32;
+        s.name = NICKS[(cur + d).rem_euclid(NICKS.len() as i32) as usize].to_string();
+    }
+    while let Some(ch) = get_char_pressed() {
+        if (ch.is_alphanumeric() || ch == '_') && s.name.chars().count() < 14 {
+            s.name.push(ch);
+        }
+    }
+    if is_key_pressed(KeyCode::Backspace) {
+        s.name.pop();
+    }
+
     let note1 = "Sentuh: joystick kiri, geser area kanan untuk melihat (atas/bawah juga). Hotbar: ketuk slot.";
     let note2 = "Keyboard: WASD, panah, E aksi, Spasi serang, Shift lari, F senter, I tas, Tab scanner, 1-0 hotbar, Q senjata, Esc jeda.";
     draw_text(&crate::common::clip(note1, 110), area.x, y0 + rh * 6.2, u() * 12.0, c_dim());

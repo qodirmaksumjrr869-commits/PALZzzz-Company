@@ -72,7 +72,7 @@ pub fn def() -> PlanetDef {
         hazard_dps: 0.9,
         oxygen_drain: 0.8,
         wind: 0.3,
-        species: &["tunnel_weaver", "teal_brute", "prism_stalker", "core_devourer"],
+        species: &["tunnel_weaver", "teal_brute", "prism_stalker", "core_devourer", "prism_crawler"],
         loot: &[K::GlowGland, K::CrystalScales, K::VoidEssence, K::AncientRoe],
         minerals: &[],
         demand: &[(K::PremiumSpaceMeal, 1.6), (K::AncientRoe, 1.3), (K::VoidEssence, 1.3)],

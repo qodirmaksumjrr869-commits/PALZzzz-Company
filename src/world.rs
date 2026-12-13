@@ -67,6 +67,12 @@ pub enum Cmd {
     SetWeapon(usize, Option<ItemKind>),
     /// pilih slot senjata (angka di luar slot = tangan kosong)
     SelectWeapon(usize),
+    /// lempar tali penyelamat ke teman yang terjebak
+    Rescue,
+    /// buka / tutup pintu dan tangga pesawat
+    Door,
+    /// lempar grappling hook untuk menarik diri sendiri
+    Grapple,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +89,43 @@ pub struct Company {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+/// Perilaku penjaga toko (Marketplace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShopMode {
+    /// di balik meja
+    Behind,
+    /// mengejar pemain yang memukulnya
+    Chase,
+    /// kecapekan, kembali ke meja
+    Return,
+    /// mengundurkan diri (pergi), lalu diganti alien lain
+    Resign,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Shopkeeper {
+    pub mode: ShopMode,
+    /// jenis alien penjaga (0..4)
+    pub variant: u8,
+    pub anger: f32,
+    /// progres animasi menggebrak meja (0 = tidak)
+    pub slam: f32,
+    pub slam_cd: f32,
+    pub pos: V2,
+    pub stamina: f32,
+    /// pukulan terbaru yang diterima (meluruh pelan)
+    pub hits: f32,
+    pub hit_cd: f32,
+    pub resign_t: f32,
+    pub prev_flash: Vec<(u32, bool)>,
+}
+
+impl Default for Shopkeeper {
+    fn default() -> Shopkeeper {
+        Shopkeeper { mode: ShopMode::Behind, variant: 0, anger: 0.0, slam: 0.0, slam_cd: 0.0, pos: V2::new(0.0, 0.0), stamina: 100.0, hits: 0.0, hit_cd: 0.0, resign_t: 0.0, prev_flash: Vec::new() }
+    }
+}
+
 pub struct World {
     pub started: bool,
     pub lobby_id: u32,
@@ -95,6 +138,11 @@ pub struct World {
     pub next_id: u32,
     pub next_pid: u32,
     pub rng: Rng,
+    /// pintu + tangga pesawat terbuka (hanya saat di planet)
+    #[serde(default)]
+    pub door_open: bool,
+    #[serde(default)]
+    pub shop: Shopkeeper,
     #[serde(skip)]
     pub events: Vec<Event>,
 }
@@ -128,6 +176,8 @@ impl World {
             next_id: 1,
             next_pid: 0,
             rng,
+            door_open: false,
+            shop: Shopkeeper::default(),
             events: Vec::new(),
         }
     }
@@ -214,7 +264,15 @@ impl World {
 
     pub fn apply(&mut self, pid: u32, cmd: Cmd) -> Result<String, String> {
         match cmd {
+            Cmd::Door => {
+                self.planet()?;
+                self.door_open = !self.door_open;
+                Ok(if self.door_open { "Pintu terbuka, tangga turun".to_string() } else { "Tangga naik, pintu tertutup".to_string() })
+            }
             Cmd::Buy(kind, qty) => {
+                if self.location == Location::Ship && self.shop.mode != ShopMode::Behind {
+                    return Err("Penjaga toko sedang tidak di tempat!".to_string());
+                }
                 self.need_ship()?;
                 let qty = qty.clamp(1, 99);
                 let pi = self.pidx(pid)?;
@@ -264,6 +322,9 @@ impl World {
                 Ok(format!("Membeli {} x{} ({})", d.name, qty, fmt_cr(total)))
             }
             Cmd::Sell(kind, qty, from_storage) => {
+                if self.location == Location::Ship && self.shop.mode != ShopMode::Behind {
+                    return Err("Penjaga toko sedang tidak di tempat!".to_string());
+                }
                 self.need_ship()?;
                 let pi = self.pidx(pid)?;
                 let d = kind.def();
@@ -434,6 +495,9 @@ impl World {
                 Ok(format!("Mengambil {} x{}", item.kind.def().name, item.qty))
             }
             Cmd::Attack => {
+                if self.location == Location::Ship {
+                    return self.attack_shopkeeper(pid);
+                }
                 self.planet()?;
                 let pi = self.pidx(pid)?;
                 if !self.players[pi].alive {
@@ -482,6 +546,59 @@ impl World {
                     }
                 }
                 Ok(msg)
+            }
+            Cmd::Rescue => {
+                self.planet()?;
+                let pi = self.pidx(pid)?;
+                if !self.players[pi].alive {
+                    return Err("Kamu pingsan".to_string());
+                }
+                if self.players[pi].inv.count(ItemKind::RescueRope) == 0 {
+                    return Err("Tidak punya Tali Penyelamat".to_string());
+                }
+                let me_pos = self.players[pi].pos;
+                let mut best: Option<(usize, f32)> = None;
+                for (i, p) in self.players.iter().enumerate() {
+                    if p.id == pid || !p.alive || p.sink <= 0.02 {
+                        continue;
+                    }
+                    let d = p.pos.dist(me_pos);
+                    if d <= 10.0 && best.map_or(true, |b| d < b.1) {
+                        best = Some((i, d));
+                    }
+                }
+                let (ti, _) = best.ok_or("Tidak ada teman yang terjebak dalam 10 m".to_string())?;
+                self.players[ti].pulled_by = Some(pid);
+                self.players[ti].pull_t = 0.0;
+                Ok("Tali dilempar! Teman ditarik pelan-pelan...".to_string())
+            }
+            Cmd::Grapple => {
+                self.planet()?;
+                let pi = self.pidx(pid)?;
+                if !self.players[pi].alive {
+                    return Err("Kamu pingsan".to_string());
+                }
+                if self.players[pi].inv.count(ItemKind::GrapplingHook) == 0 {
+                    return Err("Tidak punya Grappling Hook".to_string());
+                }
+                let map = self.location_map();
+                let pos = self.players[pi].pos;
+                let dir = V2::from_angle(self.players[pi].angle);
+                // tersangkut di benda pertama; bila tidak ada, mengait titik di depan
+                let mut anchor = pos + dir * 9.0;
+                let mut d = 0.5f32;
+                while d <= 14.0 {
+                    let q = pos + dir * d;
+                    if map.solid(q.x.floor() as i32, q.y.floor() as i32) {
+                        anchor = pos + dir * (d - 0.3);
+                        break;
+                    }
+                    d += 0.25;
+                }
+                self.players[pi].grapple = Some(anchor);
+                self.players[pi].grapple_t = 0.0;
+                self.players[pi].pulled_by = None;
+                Ok("Grappling Hook tersangkut! Menarik diri...".to_string())
             }
             Cmd::SetHot(i, k) => {
                 let pi = self.pidx(pid)?;
@@ -573,6 +690,7 @@ impl World {
         let map = p.map();
         let def = p.def();
         self.location = Location::Planet(p);
+        self.door_open = true;
         self.company.last_planet = p;
         self.aliens.clear();
         self.ground.clear();
@@ -644,6 +762,7 @@ impl World {
 
     pub fn liftoff(&mut self) {
         self.location = Location::Ship;
+        self.door_open = false;
         self.aliens.clear();
         self.ground.clear();
         for p in self.players.iter_mut() {
@@ -663,6 +782,9 @@ impl World {
             return;
         }
         self.time += dt as f64 * TIME_SCALE;
+        if self.location == Location::Ship {
+            self.shop_step(dt, map);
+        }
         // semua planet selalu terbuka (save lama ikut terbuka)
         if self.company.unlocked.len() < ALL_PLANETS.len() {
             self.company.unlocked = ALL_PLANETS.to_vec();
@@ -709,6 +831,7 @@ impl World {
             Location::Ship => SHIP_SPAWN,
         };
         let ups = self.company.ship.upgrades.clone();
+        let positions: Vec<(u32, V2)> = self.players.iter().map(|p| (p.id, p.pos)).collect();
         let mut deaths: Vec<u32> = Vec::new();
         for p in self.players.iter_mut() {
             p.init_slots();
@@ -739,6 +862,73 @@ impl World {
                 None => {
                     p.oxygen = (p.oxygen + 30.0 * dt).min(fx.oxygen_max);
                 }
+            }
+            if def.is_some() {
+                let (cx, cy) = (p.pos.x.floor() as i32, p.pos.y.floor() as i32);
+                // rawa limbah: damage kecil; makin ke tengah makin terhisap
+                if map.sludge(cx, cy) {
+                    let mut n = 0;
+                    for dy in -2..=2 {
+                        for dx in -2..=2 {
+                            if map.sludge(cx + dx, cy + dy) {
+                                n += 1;
+                            }
+                        }
+                    }
+                    let depth = n as f32 / 25.0;
+                    p.health -= (if fx.immune { 0.3 } else { 0.6 } + 1.4 * depth) * dt;
+                    if depth > 0.45 {
+                        p.sink = (p.sink + dt * 0.10 * depth).min(1.0);
+                    } else {
+                        p.sink = (p.sink - dt * 0.4).max(0.0);
+                    }
+                    if p.sink >= 1.0 {
+                        p.health -= 6.0 * dt;
+                        p.oxygen = (p.oxygen - 4.0 * dt).max(0.0);
+                    }
+                } else {
+                    p.sink = (p.sink - dt * 0.8).max(0.0);
+                }
+                // ditarik tali penyelamat teman
+                if let Some(rid) = p.pulled_by {
+                    p.pull_t += dt;
+                    let rpos = positions.iter().find(|q| q.0 == rid).map(|q| q.1);
+                    match rpos {
+                        Some(rp) if p.pos.dist(rp) < 14.0 && p.pull_t < 12.0 => {
+                            let dv = rp - p.pos;
+                            let dl = dv.len();
+                            if dl > 1.6 {
+                                p.pos = crate::engine::collision::move_circle(map, p.pos, dv * (1.7 * dt / dl), 0.22);
+                            }
+                            p.sink = (p.sink - 0.45 * dt).max(0.0);
+                            if dl <= 1.6 && !map.sludge(cx, cy) {
+                                p.pulled_by = None;
+                            }
+                        }
+                        _ => p.pulled_by = None,
+                    }
+                }
+                // grappling hook menarik diri sendiri
+                if let Some(a) = p.grapple {
+                    p.grapple_t += dt;
+                    let dv = a - p.pos;
+                    let dl = dv.len();
+                    if dl > 1.0 && p.grapple_t < 4.0 {
+                        let np = crate::engine::collision::move_circle(map, p.pos, dv * (5.0 * dt / dl), 0.22);
+                        let moved = np.dist(p.pos);
+                        p.pos = np;
+                        p.sink = (p.sink - 1.2 * dt).max(0.0);
+                        if moved < 0.5 * dt && p.grapple_t > 0.3 {
+                            p.grapple = None;
+                        }
+                    } else {
+                        p.grapple = None;
+                    }
+                }
+            } else {
+                p.sink = 0.0;
+                p.pulled_by = None;
+                p.grapple = None;
             }
             if p.oxygen > fx.oxygen_max {
                 p.oxygen = fx.oxygen_max;
@@ -846,6 +1036,167 @@ mod tests {
 
 impl World {
     /// Peta untuk lokasi saat ini.
+    /// Posisi meja penjaga toko di peta pesawat.
+    fn shop_home(map: &Map) -> Option<V2> {
+        map.stations.iter().find(|s| s.0 == 'K').map(|s| s.1)
+    }
+
+    /// Pemain memukul penjaga toko (di pesawat): ia marah, mengejar, dan akhirnya mengundurkan diri.
+    fn attack_shopkeeper(&mut self, pid: u32) -> Result<String, String> {
+        let pi = self.pidx(pid)?;
+        if !self.players[pi].alive {
+            return Err("Kamu pingsan".to_string());
+        }
+        if self.players[pi].atk_cd > 0.0 {
+            return Ok(String::new());
+        }
+        let cd = match self.players[pi].current_weapon() {
+            Some((_, w)) => w.cd,
+            None => fist().cd,
+        };
+        self.players[pi].atk_cd = cd;
+        let map = self.location_map();
+        let home = match Self::shop_home(&map) {
+            Some(h) => h,
+            None => return Ok(String::new()),
+        };
+        if self.shop.mode == ShopMode::Resign {
+            return Ok(String::new());
+        }
+        let target = if self.shop.mode == ShopMode::Behind { home } else { self.shop.pos };
+        let rel = target - self.players[pi].pos;
+        let ang = self.players[pi].angle;
+        if rel.len() > 2.4 || crate::common::angle_diff(rel.y.atan2(rel.x), ang).abs() > 0.9 {
+            return Ok(String::new());
+        }
+        self.shop.hits += 1.0;
+        self.shop.anger = 1.0;
+        if self.shop.hits >= 3.0 {
+            self.shop.mode = ShopMode::Resign;
+            self.shop.resign_t = 0.0;
+            self.shop.pos = target;
+            return Ok("Penjaga toko tidak tahan lagi dan mengundurkan diri!".to_string());
+        }
+        if self.shop.mode == ShopMode::Behind {
+            self.shop.mode = ShopMode::Chase;
+            self.shop.pos = home;
+            self.shop.stamina = 100.0;
+            return Ok("Penjaga toko marah dan keluar mengejarmu!".to_string());
+        }
+        Ok(String::new())
+    }
+
+    /// Perilaku penjaga toko tiap frame.
+    fn shop_step(&mut self, dt: f32, map: &Map) {
+        let home = match Self::shop_home(map) {
+            Some(h) => h,
+            None => return,
+        };
+        let mut sh = self.shop.clone();
+        let alive: Vec<(usize, u32, V2, f32, bool)> = self.players.iter().enumerate().filter(|(_, p)| p.alive).map(|(i, p)| (i, p.id, p.pos, p.angle, p.flashlight)).collect();
+        sh.slam_cd = (sh.slam_cd - dt).max(0.0);
+        sh.hit_cd = (sh.hit_cd - dt).max(0.0);
+        sh.hits = (sh.hits - 0.06 * dt).max(0.0);
+        if sh.slam > 0.0 {
+            sh.slam += dt / 0.9;
+            if sh.slam >= 1.0 {
+                sh.slam = 0.0;
+            }
+        }
+        let mut say: Option<String> = None;
+        match sh.mode {
+            ShopMode::Behind => {
+                sh.pos = home;
+                sh.stamina = (sh.stamina + 20.0 * dt).min(100.0);
+                let mut harass = 0.0f32;
+                for (_, id, pos, ang, fl) in &alive {
+                    if pos.dist(home) > 5.0 {
+                        continue;
+                    }
+                    let rel = home - *pos;
+                    let facing = crate::common::angle_diff(rel.y.atan2(rel.x), *ang).abs() < 0.55;
+                    if !facing {
+                        continue;
+                    }
+                    if *fl {
+                        // disorot senter terus-menerus
+                        harass += 0.2 * dt;
+                    }
+                    if let Some(pf) = sh.prev_flash.iter().find(|q| q.0 == *id).map(|q| q.1) {
+                        if pf != *fl {
+                            // senter dinyalakan-dimatikan berulang kali
+                            harass += 0.18;
+                        }
+                    }
+                }
+                sh.prev_flash = alive.iter().map(|a| (a.1, a.4)).collect();
+                sh.anger = (sh.anger + harass - 0.04 * dt).clamp(0.0, 1.0);
+                if sh.anger > 0.55 && sh.slam_cd <= 0.0 && sh.slam <= 0.0 {
+                    sh.slam = 0.001;
+                    sh.slam_cd = 2.4;
+                    say = Some("Penjaga toko marah dan menggebrak meja!".to_string());
+                }
+            }
+            ShopMode::Chase => {
+                sh.stamina -= 14.0 * dt;
+                let mut best: Option<(usize, V2, f32)> = None;
+                for (i, _, pos, _, _) in &alive {
+                    let d = pos.dist(sh.pos);
+                    if best.map_or(true, |b| d < b.2) {
+                        best = Some((*i, *pos, d));
+                    }
+                }
+                match best {
+                    Some((i, tp, d)) => {
+                        if d > 1.0 {
+                            let dv = tp - sh.pos;
+                            sh.pos = crate::engine::collision::move_circle(map, sh.pos, dv * (2.3 * dt / d.max(0.01)), 0.25);
+                        } else if sh.hit_cd <= 0.0 {
+                            // pukulan ringan, tidak terlalu sakit
+                            self.players[i].health -= 3.0;
+                            sh.hit_cd = 1.2;
+                        }
+                        if sh.stamina <= 0.0 {
+                            sh.mode = ShopMode::Return;
+                            say = Some("Penjaga toko kecapekan dan kembali ke mejanya.".to_string());
+                        }
+                    }
+                    None => sh.mode = ShopMode::Return,
+                }
+            }
+            ShopMode::Return => {
+                sh.stamina = (sh.stamina + 8.0 * dt).min(100.0);
+                let dv = home - sh.pos;
+                let d = dv.len();
+                if d < 0.35 {
+                    sh.mode = ShopMode::Behind;
+                    sh.pos = home;
+                    sh.anger = 0.25;
+                } else {
+                    sh.pos = crate::engine::collision::move_circle(map, sh.pos, dv * (1.7 * dt / d), 0.25);
+                }
+            }
+            ShopMode::Resign => {
+                sh.resign_t += dt;
+                sh.pos = crate::engine::collision::move_circle(map, sh.pos, V2::new(0.0, -1.7 * dt), 0.25);
+                if sh.resign_t > 2.6 {
+                    sh.variant = (sh.variant + 1) % 5;
+                    sh.mode = ShopMode::Behind;
+                    sh.pos = home;
+                    sh.anger = 0.0;
+                    sh.hits = 0.0;
+                    sh.resign_t = 0.0;
+                    sh.stamina = 100.0;
+                    say = Some("Penjaga toko baru datang menggantikan!".to_string());
+                }
+            }
+        }
+        self.shop = sh;
+        if let Some(t) = say {
+            self.note(None, t);
+        }
+    }
+
     pub fn location_map(&self) -> Map {
         match self.location {
             Location::Ship => crate::planets::ship_map(),

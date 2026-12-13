@@ -72,7 +72,7 @@ pub fn def() -> PlanetDef {
         hazard_dps: 0.8,
         oxygen_drain: 0.45,
         wind: 0.1,
-        species: &["slag_beetle", "glint_wraith", "lode_titan"],
+        species: &["slag_beetle", "glint_wraith", "lode_titan", "sun_skimmer"],
         loot: &[K::CrystalScales, K::SporeMeat, K::MedKit, K::OxygenCanister],
         minerals: &[K::Cobaltite, K::Cobaltite, K::Lumium],
         demand: &[(K::GalacticNutrientBar, 1.4), (K::Cobaltite, 1.3), (K::Lumium, 1.2)],

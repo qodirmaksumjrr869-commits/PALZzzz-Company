@@ -50,6 +50,19 @@ pub struct PlayerData {
     pub weapon_sel: usize,
     #[serde(default)]
     pub slots_init: bool,
+    /// 0..1 seberapa dalam terhisap rawa limbah (pasir hisap)
+    #[serde(default)]
+    pub sink: f32,
+    /// sedang ditarik tali penyelamat oleh pemain ini
+    #[serde(default)]
+    pub pulled_by: Option<u32>,
+    #[serde(default)]
+    pub pull_t: f32,
+    /// titik kait grappling hook (sedang menarik diri)
+    #[serde(default)]
+    pub grapple: Option<V2>,
+    #[serde(default)]
+    pub grapple_t: f32,
 }
 
 impl PlayerData {
@@ -78,6 +91,11 @@ impl PlayerData {
             weapons: default_weapons(),
             weapon_sel: 99,
             slots_init: false,
+            sink: 0.0,
+            pulled_by: None,
+            pull_t: 0.0,
+            grapple: None,
+            grapple_t: 0.0,
         }
     }
 
@@ -134,7 +152,7 @@ impl PlayerData {
             }
             return;
         }
-        let usable = k.def().slot.is_some() || matches!(k, ItemKind::MedKit | ItemKind::OxygenCanister);
+        let usable = k.def().slot.is_some() || matches!(k, ItemKind::MedKit | ItemKind::OxygenCanister | ItemKind::RescueRope | ItemKind::GrapplingHook);
         if !usable || self.hotbar.contains(&Some(k)) {
             return;
         }

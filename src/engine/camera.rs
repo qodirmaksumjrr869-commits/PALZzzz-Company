@@ -9,6 +9,8 @@ pub struct Camera {
     pub angle: f32,
     /// kemiringan pandang vertikal (satuan tan; + = menengadah)
     pub pitch: f32,
+    /// tambahan tinggi mata (lompat +, jongkok -)
+    pub dy: f32,
 }
 
 impl Camera {

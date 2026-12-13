@@ -28,6 +28,8 @@ pub struct HudInfo<'a> {
     pub tracer: f32,
     /// 0..1 melebarnya titik bidik saat menyerang
     pub spread: f32,
+    /// waktu game (untuk animasi sapuan radar)
+    pub time: f32,
 }
 
 fn right_text(text: &str, rx: f32, y: f32, size: f32, color: Color) {
@@ -82,6 +84,180 @@ fn status(me: &PlayerData, fx: &Effects, k: f32) {
 }
 
 /// Titik bidik berbentuk +; merah saat tepat mengenai alien.
+const SWEEP_PERIOD: f32 = 4.0;
+
+/// Satu titik di radar: muncul terang saat disapu lalu memudar, dengan cincin gema.
+fn blip(cx: f32, cy: f32, r: f32, range: f32, me: &PlayerData, sweep: f32, p: V2, col: (f32, f32, f32), size: f32, k: f32, label: Option<&str>) {
+    let f = V2::from_angle(me.angle);
+    let rt = V2::new(-f.y, f.x);
+    let rel = p - me.pos;
+    let x = rel.dot(rt) / range * r;
+    let yu = rel.dot(f) / range * r;
+    if x * x + yu * yu > r * r {
+        return;
+    }
+    let mut ang = x.atan2(yu);
+    if ang < 0.0 {
+        ang += std::f32::consts::TAU;
+    }
+    let age = ((sweep - ang).rem_euclid(std::f32::consts::TAU)) / std::f32::consts::TAU;
+    let al = 0.12 + 0.88 * (1.0 - age) * (1.0 - age);
+    let (sx, sy) = (cx + x, cy - yu);
+    draw_circle(sx, sy, size, Color::new(col.0, col.1, col.2, al));
+    if age < 0.08 {
+        draw_circle_lines(sx, sy, size * (1.5 + age * 40.0), 1.0, Color::new(col.0, col.1, col.2, (0.08 - age) / 0.08));
+    }
+    if let Some(t) = label {
+        if al > 0.3 {
+            text_c(t, sx, sy - size - 6.0 * k, 9.0 * k, Color::new(col.0, col.1, col.2, al));
+        }
+    }
+}
+
+/// Radar ala kapal selam: cincin jarak, tanda arah, sapuan berputar, barang/alien/teman.
+fn radar_draw(h: &HudInfo, cx: f32, cy: f32, r: f32, k: f32) {
+    let me = h.me;
+    let tau = std::f32::consts::TAU;
+    let range = if h.fx.radar { 30.0 } else { 22.0 };
+    let green = (0.2f32, 1.0f32, 0.5f32);
+    let gc = |a: f32| Color::new(green.0, green.1, green.2, a);
+    draw_circle(cx, cy, r, Color::new(0.0, 0.10, 0.06, 0.78));
+    for i in 1..=3 {
+        draw_circle_lines(cx, cy, r * i as f32 / 3.0, 1.0, gc(if i == 3 { 0.9 } else { 0.3 }));
+    }
+    draw_line(cx - r, cy, cx + r, cy, 1.0, gc(0.25));
+    draw_line(cx, cy - r, cx, cy + r, 1.0, gc(0.25));
+    for i in 0..24 {
+        let a = i as f32 * tau / 24.0;
+        let (s, c) = a.sin_cos();
+        let r0 = if i % 2 == 0 { r * 0.9 } else { r * 0.95 };
+        draw_line(cx + s * r0, cy - c * r0, cx + s * r, cy - c * r, 1.0, gc(0.8));
+    }
+    // dinding (bila punya Radar)
+    if h.fx.radar {
+        let f = V2::from_angle(me.angle);
+        let rt = V2::new(-f.y, f.x);
+        let (px, py) = (me.pos.x.floor() as i32, me.pos.y.floor() as i32);
+        let rr = 14;
+        let cell = r / range * 0.95;
+        for y in (py - rr)..=(py + rr) {
+            for x in (px - rr)..=(px + rr) {
+                if !h.map.solid(x, y) {
+                    continue;
+                }
+                let c = V2::new(x as f32 + 0.5, y as f32 + 0.5) - me.pos;
+                if c.len() > range * 0.95 {
+                    continue;
+                }
+                let (sx, sy) = (cx + c.dot(rt) / range * r, cy - c.dot(f) / range * r);
+                draw_rectangle(sx - cell * 0.5, sy - cell * 0.5, cell, cell, gc(0.22));
+            }
+        }
+    }
+    let sweep = (h.time / SWEEP_PERIOD).fract() * tau;
+    for i in 0..26 {
+        let a = sweep - i as f32 * 0.03;
+        let al = 0.32 * (1.0 - i as f32 / 26.0);
+        let (s, c) = a.sin_cos();
+        draw_line(cx, cy, cx + s * r, cy - c * r, 2.0, gc(al));
+    }
+    let (s, c) = sweep.sin_cos();
+    draw_line(cx, cy, cx + s * r, cy - c * r, 2.0, Color::new(0.65, 1.0, 0.75, 0.95));
+    // barang di tanah
+    for g in &h.world.ground {
+        blip(cx, cy, r, range, me, sweep, g.pos, (1.0, 0.9, 0.2), 2.0 * k, k, None);
+    }
+    // alien
+    for a in &h.world.aliens {
+        if a.state == crate::aliens::AiState::Dead {
+            continue;
+        }
+        if a.hidden && h.fx.thermal <= 0.0 {
+            continue;
+        }
+        blip(cx, cy, r, range, me, sweep, a.pos, (1.0, 0.25, 0.2), 3.0 * k, k, None);
+    }
+    // teman + nickname
+    for p in &h.world.players {
+        if p.id == me.id || !p.alive {
+            continue;
+        }
+        blip(cx, cy, r, range, me, sweep, p.pos, (0.3, 0.9, 1.0), 3.0 * k, k, Some(p.name.as_str()));
+    }
+    draw_circle(cx, cy, 2.5 * k, WHITE);
+    draw_text("RADAR", cx - r + 2.0 * k, cy - r - 2.0 * k, 9.0 * k, gc(0.9));
+    text_c(&format!("{:.0} m", range), cx, cy + r + 9.0 * k, 9.0 * k, gc(0.8));
+}
+
+/// Gambar tali penyelamat dan grappling hook (melorot saat dilempar, menegang saat menarik).
+fn rope_line(a: (f32, f32), b: (f32, f32), tension: f32, k: f32, col: Color) {
+    let n = 14;
+    let sag = (1.0 - tension.clamp(0.0, 1.0)) * 26.0 * k;
+    let mut prev = a;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let x = a.0 + (b.0 - a.0) * t;
+        let y = a.1 + (b.1 - a.1) * t + (t * std::f32::consts::PI).sin() * sag;
+        draw_line(prev.0, prev.1, x, y, 2.2 * k, col);
+        prev = (x, y);
+    }
+}
+
+/// Proyeksi titik dunia ke layar (sesuai kamera renderer).
+fn project(h: &HudInfo, p: V2, height: f32) -> Option<(f32, f32)> {
+    let sw = screen_width();
+    let sh = screen_height();
+    let me = h.me;
+    let f = V2::from_angle(me.angle);
+    let rt = V2::new(-f.y, f.x);
+    let rel = p - me.pos;
+    let z = rel.dot(f);
+    if z < 0.3 {
+        return None;
+    }
+    let fs = sw * 0.5 / crate::engine::camera::FOV_T;
+    let horizon = sh * 0.5 + (h.pitch * fs).clamp(-0.45 * sh, 0.45 * sh);
+    Some((sw * 0.5 + rel.dot(rt) / z * fs, horizon - (height - 0.66) / z * fs))
+}
+
+fn ropes(h: &HudInfo, k: f32) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let me = h.me;
+    let rope_col = Color::new(0.85, 0.65, 0.3, 1.0);
+    let steel = Color::new(0.75, 0.78, 0.82, 1.0);
+    for p in &h.world.players {
+        // tali penyelamat: dari penolong ke korban
+        if let Some(rid) = p.pulled_by {
+            if let Some(r) = h.world.players.iter().find(|q| q.id == rid) {
+                let throw = (p.pull_t / 0.35).clamp(0.0, 1.0);
+                let from = if r.id == me.id { Some((sw * 0.72, sh * 0.86)) } else { project(h, r.pos, 1.0) };
+                let to_world = r.pos + (p.pos - r.pos) * throw;
+                let to = if p.id == me.id { Some((sw * 0.5, sh * 0.97)) } else { project(h, to_world, 0.6) };
+                if let (Some(a), Some(b)) = (from, to) {
+                    rope_line(a, b, if throw >= 1.0 { 0.9 } else { 0.3 }, k, rope_col);
+                    draw_circle(b.0, b.1, 3.0 * k, rope_col);
+                }
+            }
+        }
+        // grappling hook: dari tangan ke titik kait
+        if let Some(a) = p.grapple {
+            let throw = (p.grapple_t / 0.25).clamp(0.0, 1.0);
+            let anchor = p.pos + (a - p.pos) * throw;
+            let from = if p.id == me.id { Some((sw * 0.70, sh * 0.88)) } else { project(h, p.pos, 1.0) };
+            if let (Some(f0), Some(t0)) = (from, project(h, anchor, 0.9)) {
+                rope_line(f0, t0, if throw >= 1.0 { 1.0 } else { 0.5 }, k, rope_col);
+                // pengait 3 cakar
+                for i in -1..=1 {
+                    let ang = i as f32 * 0.7 - std::f32::consts::FRAC_PI_2;
+                    draw_line(t0.0, t0.1, t0.0 + ang.cos() * 9.0 * k, t0.1 - ang.sin().abs() * 9.0 * k + 12.0 * k, 2.4 * k, steel);
+                }
+                draw_circle(t0.0, t0.1, 3.0 * k, steel);
+            }
+        }
+    }
+}
+
 fn crosshair(cx: f32, cy: f32, k: f32, hot: bool, hit: f32, spread: f32) {
     let col = if hot { Color::new(1.0, 0.15, 0.1, 1.0) } else { Color::new(1.0, 1.0, 1.0, 0.9) };
     let gap = (3.0 + spread * 5.0) * k;
@@ -221,64 +397,19 @@ pub fn draw(h: &HudInfo) {
         text_c(n, sw * 0.5, sh - 98.0 * k, 12.0 * k, c_warn());
     }
 
-    // radar / scanner
+    // radar sonar (sapuan berputar)
     if h.scan_on {
-        let cx = sw - 62.0 * k;
-        let cy = 112.0 * k;
-        let r = 52.0 * k;
-        let range = 18.0f32;
-        draw_circle(cx, cy, r, Color::new(0.0, 0.12, 0.1, 0.65));
-        draw_circle_lines(cx, cy, r, 2.0, Color::new(0.2, 1.0, 0.6, 0.9));
-        draw_circle_lines(cx, cy, r * 0.5, 1.0, Color::new(0.2, 1.0, 0.6, 0.35));
-        let f = V2::from_angle(me.angle);
-        let rt = V2::new(-f.y, f.x);
-        let to = |p: V2| -> (f32, f32) {
-            let rel = p - me.pos;
-            (cx + rel.dot(rt) / range * r, cy - rel.dot(f) / range * r)
-        };
-        if h.fx.radar {
-            let px = me.pos.x.floor() as i32;
-            let py = me.pos.y.floor() as i32;
-            let rr = 12;
-            let cell = r / range * 0.95;
-            for y in (py - rr)..=(py + rr) {
-                for x in (px - rr)..=(px + rr) {
-                    if !h.map.solid(x, y) {
-                        continue;
-                    }
-                    let c = V2::new(x as f32 + 0.5, y as f32 + 0.5);
-                    if c.dist(me.pos) > range * 0.95 {
-                        continue;
-                    }
-                    let (sx, sy) = to(c);
-                    draw_rectangle(sx - cell * 0.5, sy - cell * 0.5, cell, cell, Color::new(0.2, 0.9, 0.6, 0.35));
-                }
-            }
-        }
-        for a in &h.world.aliens {
-            if a.state == crate::aliens::AiState::Dead {
-                continue;
-            }
-            let d = a.pos.dist(me.pos);
-            let moving = a.state != crate::aliens::AiState::Idle;
-            let thermal = h.fx.thermal > 0.0 && d < h.fx.thermal;
-            let motion = h.fx.motion > 0.0 && d < h.fx.motion && moving && !a.hidden;
-            if thermal || motion {
-                let (sx, sy) = to(a.pos);
-                draw_circle(sx, sy, 3.0 * k, Color::new(1.0, 0.2, 0.2, 1.0));
-            }
-        }
-        if h.fx.loot_scan {
-            for g in &h.world.ground {
-                if g.pos.dist(me.pos) < range * 0.95 {
-                    let (sx, sy) = to(g.pos);
-                    draw_circle(sx, sy, 2.0 * k, Color::new(1.0, 0.9, 0.2, 1.0));
-                }
-            }
-        }
-        draw_circle(cx, cy, 2.5 * k, WHITE);
-        if !(h.fx.radar || h.fx.thermal > 0.0 || h.fx.motion > 0.0 || h.fx.loot_scan) {
-            text_c("Tidak ada scanner", cx, cy + r + 10.0 * k, 11.0 * k, c_dim());
+        radar_draw(h, sw - 62.0 * k, 112.0 * k, 52.0 * k, k);
+    }
+    ropes(h, k);
+    if me.sink > 0.02 {
+        // terhisap rawa: cairan hitam naik dari bawah layar
+        let a = (me.sink * 0.85).clamp(0.0, 0.9);
+        let top = sh * (1.0 - me.sink * 0.55);
+        draw_rectangle(0.0, top, sw, sh - top, Color::new(0.03, 0.04, 0.03, a));
+        draw_rectangle(0.0, top, sw, 3.0 * k, Color::new(0.1, 0.12, 0.1, a));
+        if me.sink > 0.15 {
+            text_c("TERHISAP RAWA LIMBAH! Minta teman melempar Tali, atau pakai Grappling Hook", sw * 0.5, sh * 0.30, 13.0 * k, c_warn());
         }
     }
 

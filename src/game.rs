@@ -7,8 +7,8 @@ use crate::engine::audio::{Audio, Sfx};
 use crate::engine::camera::Camera;
 use crate::engine::particles::Particles;
 use crate::engine::models;
-use crate::engine::models::Pose;
-use crate::engine::renderer::{HandState, Held, Renderer, SpaceView, SpriteDraw};
+use crate::engine::models::{Pose, StationFx};
+use crate::engine::renderer::{HandState, Held, Renderer, ShipFx, SpaceView, SpriteDraw};
 use crate::multiplayer::client::{Client, Conn};
 use crate::multiplayer::lan::LanScanner;
 use crate::multiplayer::network::local_ip;
@@ -26,7 +26,7 @@ use crate::ui::main_menu::{self, MenuAction, MenuScene, MenuState};
 use crate::ui::mobile_controls::{ControlState, Controls};
 use crate::ui::settings::{self, Settings};
 use crate::ui::{self, inventory_ui, kitchen_ui, marketplace_ui, ship_ui, Panel, PanelState};
-use crate::world::{Cmd, Event, World};
+use crate::world::{Cmd, Event, ShopMode, World};
 use macroquad::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,6 +78,15 @@ pub struct Game {
     spread: f32,
     /// (id pemain, posisi terakhir, sisa waktu dianggap bergerak) untuk animasi pemain lain
     prev_pos: Vec<(u32, V2, f32)>,
+    sweep_prev: f32,
+    jump_y: f32,
+    jump_v: f32,
+    crouch: bool,
+    crouch_f: f32,
+    button_t: f32,
+    door_anim: f32,
+    lever: f32,
+    slam_prev: f32,
 }
 
 /// Model untuk barang yang tergeletak.
@@ -136,6 +145,15 @@ impl Game {
             tracer: 0.0,
             spread: 0.0,
             prev_pos: Vec::new(),
+            sweep_prev: 0.0,
+            jump_y: 0.0,
+            jump_v: 0.0,
+            crouch: false,
+            crouch_f: 0.0,
+            button_t: 0.0,
+            door_anim: 0.0,
+            lever: 0.0,
+            slam_prev: 0.0,
         };
         g.refresh_slots();
         g
@@ -430,6 +448,10 @@ impl Game {
                     self.panel.lab_only = true;
                 }
                 'K' => self.open_panel(Panel::Market, 0),
+                'D' => {
+                    self.cmd(Cmd::Door);
+                    self.button_t = 1.0;
+                }
                 'M' => self.open_panel(Panel::Missions, 0),
                 'E' => self.open_panel(Panel::Inventory, 1),
                 'U' => self.open_panel(Panel::Upgrades, 0),
@@ -504,7 +526,15 @@ impl Game {
         let mut moved = false;
         let mut target: Option<Target> = None;
         if alive && !overlay {
-            moved = movement::apply(&mut self.world.players[pi], &self.map, cs.mv, cs.look, cs.sprint, dt, &fx);
+            // lompat & jongkok (tinggi mata); jongkok memperlambat dan melarang lari
+            if cs.crouch {
+                self.crouch = !self.crouch;
+            }
+            if cs.jump && self.jump_y <= 0.0 && !self.crouch {
+                self.jump_v = 3.8;
+            }
+            let mv_scaled = if self.crouch { cs.mv * 0.5 } else { cs.mv };
+            moved = movement::apply(&mut self.world.players[pi], &self.map, mv_scaled, cs.look, cs.sprint && !self.crouch, dt, &fx);
             if cs.flashlight {
                 let on = !self.world.players[pi].flashlight;
                 self.world.players[pi].flashlight = on;
@@ -570,6 +600,49 @@ impl Game {
         };
         self.audio.update(amb, &self.settings);
 
+        // animasi pintu pesawat, tombol, tuas kokpit, dan penjaga toko
+        let planet_now = matches!(self.world.location, Location::Planet(_));
+        let door_target = if planet_now && self.world.door_open { 1.0f32 } else { 0.0 };
+        if !planet_now {
+            self.door_anim = 0.0;
+        }
+        let dd = door_target - self.door_anim;
+        self.door_anim += dd.signum() * (dt * 0.45).min(dd.abs());
+        self.button_t = (self.button_t - dt * 3.0).max(0.0);
+        let lever_target = if self.world.company.ship.travel.is_some() { 1.0f32 } else { 0.0 };
+        self.lever += (lever_target - self.lever) * (dt * 2.5).min(1.0);
+        if self.slam_prev < 0.45 && self.world.shop.slam >= 0.45 {
+            self.audio.sfx(Sfx::Hit, &self.settings);
+        }
+        self.slam_prev = self.world.shop.slam;
+        self.renderer.ship_fx = ShipFx { door: self.door_anim, button: 1.0 - (self.button_t * 2.0 - 1.0).abs(), flame: 0.0 };
+        self.renderer.station_fx = StationFx {
+            lever: self.lever,
+            shop_anger: self.world.shop.anger,
+            shop_slam: self.world.shop.slam,
+            shop_away: self.world.shop.mode != ShopMode::Behind,
+            shop_look: [0.0, 0.0],
+            shop_variant: self.world.shop.variant,
+        };
+        // fisika lompat dan transisi jongkok
+        if self.jump_v != 0.0 || self.jump_y > 0.0 {
+            self.jump_v -= 11.0 * dt;
+            self.jump_y += self.jump_v * dt;
+            if self.jump_y <= 0.0 {
+                self.jump_y = 0.0;
+                self.jump_v = 0.0;
+            }
+        }
+        let crouch_target = if self.crouch { 1.0 } else { 0.0 };
+        self.crouch_f += (crouch_target - self.crouch_f) * (dt * 10.0).min(1.0);
+        // suara sonar radar tiap satu putaran sapuan
+        if self.scan_on {
+            let ph = (self.time / 4.0).fract();
+            if ph < self.sweep_prev {
+                self.audio.sfx(Sfx::Blip, &self.settings);
+            }
+            self.sweep_prev = ph;
+        }
         // animasi serangan & penanda
         self.swing_t = (self.swing_t - dt).max(0.0);
         self.flash_t = (self.flash_t - dt).max(0.0);
@@ -615,6 +688,7 @@ impl Game {
                 hit_marker: self.hit_marker,
                 tracer: self.tracer,
                 spread: self.spread,
+                time: self.time,
             };
             hud::draw(&info);
         }
@@ -637,7 +711,7 @@ impl Game {
     fn draw_menu_world(&mut self) {
         let planet = PlanetId::Mars;
         let map = planet.map();
-        let cam = Camera { pos: map.spawn + V2::new(2.0, 0.0), angle: -0.5 + (self.time * 0.07).sin() * 0.6, pitch: 0.0 };
+        let cam = Camera { pos: map.spawn + V2::new(2.0, 0.0), angle: -0.5 + (self.time * 0.07).sin() * 0.6, pitch: 0.0, dy: 0.0 };
         let sp = [SpriteDraw { pos: cam.pos + V2::from_angle(-0.25) * 4.2, shape: 1, color: [190, 80, 50], eye: [255, 220, 60], size: 0.85, lift: 0.0, yaw: -0.25 + std::f32::consts::PI, pose: Pose::default(), fall: 0.0 }];
         let height = self.settings.render_height();
         self.renderer.render(&map, &cam, &planet.def().atm, &sp, false, 8.0, self.time, height, false);
@@ -680,9 +754,11 @@ impl Game {
                     let p = &self.world.players[pi];
                     (p.hot_sel, p.hot_item(i))
                 };
-                let use_it = sel == i && matches!(item, Some(ItemKind::MedKit) | Some(ItemKind::OxygenCanister));
+                let use_it = sel == i && item.is_some();
                 match (use_it, item) {
-                    (true, Some(k)) => self.cmd(Cmd::Use(k)),
+                    (true, Some(ItemKind::RescueRope)) => self.cmd(Cmd::Rescue),
+                    (true, Some(ItemKind::GrapplingHook)) => self.cmd(Cmd::Grapple),
+                    (true, Some(k)) if matches!(k, ItemKind::MedKit | ItemKind::OxygenCanister) => self.cmd(Cmd::Use(k)),
                     _ => self.cmd(Cmd::SelectHot(i)),
                 }
             }
@@ -767,9 +843,6 @@ impl Game {
         if wd.ranged {
             self.flash_t = 0.12;
             self.tracer = 0.12;
-        }
-        if !on_planet {
-            return;
         }
         let angle = self.world.players[pi].angle;
         let map_opt = if wd.ranged { Some(&self.map) } else { None };
@@ -858,7 +931,7 @@ impl Game {
 
     fn draw_scene(&mut self, pi: usize, fx: &crate::player::equipment::Effects, dt: f32) {
         let me = &self.world.players[pi];
-        let cam = Camera { pos: me.pos, angle: me.angle, pitch: self.pitch };
+        let cam = Camera { pos: me.pos, angle: me.angle, pitch: self.pitch, dy: self.jump_y - 0.3 * self.crouch_f };
         let atm = match self.world.location {
             Location::Ship => planets::ship::atmosphere(),
             Location::Planet(p) => p.def().atm,
@@ -903,6 +976,21 @@ impl Game {
             let hurt = (a.hurt / combat::HURT_TIME).clamp(0.0, 1.0);
             let fall = if dead { (a.dead_t / 0.5).clamp(0.0, 1.0) } else { 0.0 };
             sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift, yaw, pose: Pose { walk, amt, atk, hurt }, fall });
+        }
+        // penjaga toko yang keluar dari mejanya
+        if matches!(self.world.location, Location::Ship) && self.world.shop.mode != ShopMode::Behind {
+            let sh = &self.world.shop;
+            let home = self.map.stations.iter().find(|s| s.0 == 'K').map(|s| s.1).unwrap_or(sh.pos);
+            let target = match sh.mode {
+                ShopMode::Chase => self.world.players.iter().filter(|p| p.alive).map(|p| p.pos).min_by(|x, y| x.dist(sh.pos).total_cmp(&y.dist(sh.pos))).unwrap_or(home),
+                ShopMode::Return => home,
+                _ => sh.pos + V2::new(0.0, -1.0),
+            };
+            let yaw = face(sh.pos, target);
+            let fwd = V2::from_angle(yaw);
+            let atk = if sh.hit_cd > 0.9 { (((1.2 - sh.hit_cd) / 0.3) * std::f32::consts::PI).sin().max(0.0) } else { 0.0 };
+            let amt = if sh.mode == ShopMode::Chase { 1.0 } else { 0.7 };
+            sprites.push(SpriteDraw { pos: sh.pos, shape: 20, color: [100, 150, 110], eye: [sh.variant, 0, 0], size: 0.75, lift: -0.52, yaw, pose: Pose { walk: sh.pos.dot(fwd) * 5.5 / 0.75, amt, atk, hurt: 0.0 }, fall: 0.0 });
         }
         let mut new_prev: Vec<(u32, V2, f32)> = Vec::new();
         for p in &self.world.players {

@@ -94,7 +94,11 @@ impl HotbarUi {
         match me.hot_item(i) {
             Some(kind) => {
                 if me.hot_sel == i {
-                    if matches!(kind, ItemKind::MedKit | ItemKind::OxygenCanister) {
+                    if kind == ItemKind::RescueRope {
+                        cmds.push(Cmd::Rescue);
+                    } else if kind == ItemKind::GrapplingHook {
+                        cmds.push(Cmd::Grapple);
+                    } else if matches!(kind, ItemKind::MedKit | ItemKind::OxygenCanister) {
                         cmds.push(Cmd::Use(kind));
                     } else if kind.def().slot.is_some() {
                         cmds.push(if me.inv.is_equipped(kind) { Cmd::Unequip(kind) } else { Cmd::Equip(kind) });

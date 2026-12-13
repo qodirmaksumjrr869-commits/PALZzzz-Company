@@ -18,6 +18,14 @@ pub fn find(map: &Map, ground: &[GroundItem], pos: V2) -> Option<Target> {
             best = Some((d, Target::Station(*c)));
         }
     }
+    // tombol pintu & tangga di badan pesawat pendarat
+    if let Some((cx, cz)) = crate::engine::renderer::lander_center(map) {
+        let btn = V2::new(cx + 1.4, cz + 0.88);
+        let d = pos.dist(btn);
+        if d < 1.9 && best.map_or(true, |b| d < b.0) {
+            best = Some((d, Target::Station('D')));
+        }
+    }
     for g in ground {
         let d = pos.dist(g.pos);
         if d < 1.8 && best.map_or(true, |b| d < b.0) {
@@ -29,6 +37,7 @@ pub fn find(map: &Map, ground: &[GroundItem], pos: V2) -> Option<Target> {
 
 pub fn prompt(t: Target, ground: &[GroundItem], loc: Location) -> String {
     match t {
+        Target::Station('D') => "Tekan tombol pintu & tangga pesawat".to_string(),
         Target::Station('S') => "Kembali ke pesawat (lepas landas)".to_string(),
         Target::Station(c) => {
             let _ = loc;

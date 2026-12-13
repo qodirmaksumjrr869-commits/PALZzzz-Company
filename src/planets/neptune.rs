@@ -72,7 +72,7 @@ pub fn def() -> PlanetDef {
         hazard_dps: 1.0,
         oxygen_drain: 0.7,
         wind: 1.6,
-        species: &["storm_ray", "deep_whisper", "abyssal_mother"],
+        species: &["storm_ray", "deep_whisper", "abyssal_mother", "reef_drifter"],
         loot: &[K::GlowGland, K::CrystalScales, K::VoidEssence, K::MedKit, K::OxygenCanister],
         minerals: &[],
         demand: &[(K::PremiumSpaceMeal, 1.5), (K::RareCreatureExtract, 1.4)],

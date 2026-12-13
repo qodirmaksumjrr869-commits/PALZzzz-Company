@@ -21,6 +21,8 @@ pub struct ControlState {
     pub scanner: bool,
     pub equipment: bool,
     pub pause: bool,
+    pub jump: bool,
+    pub crouch: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +35,8 @@ enum B {
     Scan,
     Equip,
     Pause,
+    Jump,
+    Crouch,
 }
 
 struct Btn {
@@ -51,6 +55,8 @@ fn layout(scale: f32) -> Vec<Btn> {
         Btn { b: B::Attack, c: vec2(sw - 128.0 * s, sh - 42.0 * s), r: 26.0 * s, label: "ATK" },
         Btn { b: B::Sprint, c: vec2(sw - 55.0 * s, sh - 128.0 * s), r: 26.0 * s, label: "LARI" },
         Btn { b: B::Flash, c: vec2(sw - 128.0 * s, sh - 108.0 * s), r: 24.0 * s, label: "SENTER" },
+        Btn { b: B::Jump, c: vec2(sw - 205.0 * s, sh - 62.0 * s), r: 22.0 * s, label: "LONCAT" },
+        Btn { b: B::Crouch, c: vec2(sw - 205.0 * s, sh - 122.0 * s), r: 22.0 * s, label: "JONGKOK" },
     ];
     let names: [(B, &'static str); 4] = [(B::Inv, "TAS"), (B::Scan, "SCAN"), (B::Equip, "EQUIP"), (B::Pause, "||")];
     for (i, (b, l)) in names.iter().enumerate() {
@@ -107,6 +113,16 @@ fn icon(b: B, c: Vec2, r: f32, col: Color) -> bool {
             l(2.0, -15.0, 3.0, -20.0);
             l(10.0, -8.0, 16.0, -8.0);
         }
+        B::Jump => {
+            l(0.0, -14.0, 0.0, 10.0);
+            l(0.0, -14.0, -8.0, -6.0);
+            l(0.0, -14.0, 8.0, -6.0);
+        }
+        B::Crouch => {
+            l(0.0, -10.0, 0.0, 14.0);
+            l(0.0, 14.0, -8.0, 6.0);
+            l(0.0, 14.0, 8.0, 6.0);
+        }
         _ => return false,
     }
     true
@@ -157,6 +173,8 @@ impl Controls {
             B::Scan => cs.scanner = true,
             B::Equip => cs.equipment = true,
             B::Pause => cs.pause = true,
+            B::Jump => cs.jump = true,
+            B::Crouch => cs.crouch = true,
             B::Sprint => {}
         }
     }
@@ -266,6 +284,8 @@ impl Controls {
         cs.scanner |= is_key_pressed(KeyCode::Tab);
         cs.equipment |= is_key_pressed(KeyCode::G);
         cs.pause |= is_key_pressed(KeyCode::Escape);
+        cs.jump |= is_key_pressed(KeyCode::J);
+        cs.crouch |= is_key_pressed(KeyCode::C);
         cs.mv = mv;
 
         // mouse (desktop)

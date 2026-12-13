@@ -66,7 +66,8 @@ impl Server {
                         if let Some(p) = world.player_mut(pid) {
                             p.connected = true;
                             // anti-teleport sederhana: abaikan lompatan posisi besar
-                            if p.alive && p.pos.dist(pos) < 8.0 {
+                            // saat ditarik tali / grappling, posisi diatur host
+                            if p.alive && p.pos.dist(pos) < 8.0 && p.pulled_by.is_none() && p.grapple.is_none() {
                                 p.pos = pos;
                             }
                             p.angle = angle;
@@ -123,6 +124,8 @@ impl Server {
                 players: world.players.clone(),
                 aliens: world.aliens.clone(),
                 ground: world.ground.clone(),
+                door_open: world.door_open,
+                shop: world.shop.clone(),
             };
             let msg = Msg::State(Box::new(snap));
             for c in &self.clients {

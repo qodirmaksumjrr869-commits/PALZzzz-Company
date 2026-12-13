@@ -1,4 +1,4 @@
-//! Ekosistem alien orisinal: 20 spesies, 6 kelas perilaku.
+//! Ekosistem alien orisinal: 26 spesies, 6 kelas perilaku.
 use crate::economy::inventory::ItemKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,13 @@ pub const SPECIES: &[Species] = &[
     sp!("tunnel_weaver", "Tunnel Weaver", Ambush, 55.0, 3.1, 4, 3.5, 16.0, Drain, GlowGland, 2, 2, [40, 140, 130], [255, 255, 80], 0.65),
     sp!("teal_brute", "Teal Brute", Defensive, 110.0, 1.9, 4, 6.5, 22.0, None, CrystalScales, 3, 1, [30, 170, 160], [255, 255, 255], 1.0),
     sp!("prism_stalker", "Prism Stalker", Rare, 50.0, 3.4, 4, 9.0, 14.0, Blink, VoidEssence, 2, 1, [160, 255, 220], [255, 100, 255], 0.85),
+    // spesies tambahan per planet
+    sp!("canyon_crawler", "Canyon Crawler", Defensive, 60.0, 1.5, 2, 6.0, 11.0, None, CrystalScales, 1, 1, [170, 120, 90], [255, 200, 80], 0.75),
+    sp!("acid_mothling", "Acid Mothling", Aggressive, 40.0, 2.6, 2, 9.0, 10.0, None, GlowGland, 1, 4, [240, 200, 90], [255, 90, 60], 0.55),
+    sp!("sun_skimmer", "Sun Skimmer", Passive, 30.0, 1.4, 1, 4.0, 4.0, None, ProtoplasmGel, 2, 4, [230, 230, 200], [255, 255, 120], 0.5),
+    sp!("tar_wader", "Tar Wader", Defensive, 90.0, 1.5, 3, 6.0, 14.0, None, GlowGland, 2, 2, [25, 30, 22], [120, 255, 120], 0.8),
+    sp!("reef_drifter", "Reef Drifter", Passive, 35.0, 1.1, 1, 4.0, 5.0, None, ProtoplasmGel, 2, 0, [90, 150, 230], [255, 255, 255], 0.6),
+    sp!("prism_crawler", "Prism Crawler", Aggressive, 70.0, 2.7, 3, 9.0, 15.0, None, SporeMeat, 2, 2, [110, 230, 230], [255, 255, 120], 0.7),
     sp!("core_devourer", "Core Devourer", Boss, 600.0, 2.2, 5, 14.0, 40.0, Charge, AncientRoe, 2, 3, [20, 110, 110], [255, 60, 60], 1.35),
 ];
 

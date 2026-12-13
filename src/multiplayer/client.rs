@@ -114,11 +114,15 @@ pub fn apply_state(world: &mut World, s: StateSnap, my_id: Option<u32>) {
     world.location = s.location;
     world.aliens = s.aliens;
     world.ground = s.ground;
+    world.door_open = s.door_open;
+    world.shop = s.shop;
     world.players = s.players;
     if let Some(old) = old_me {
         if !loc_changed {
             if let Some(p) = world.players.iter_mut().find(|p| p.id == old.id) {
-                p.pos = old.pos;
+                if p.pulled_by.is_none() && p.grapple.is_none() {
+                    p.pos = old.pos;
+                }
                 p.angle = old.angle;
                 p.flashlight = old.flashlight;
                 p.sprinting = old.sprinting;

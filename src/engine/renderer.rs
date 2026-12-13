@@ -75,6 +75,17 @@ impl HandState {
     }
 }
 
+/// Keadaan bagian luar pesawat pendarat.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShipFx {
+    /// 0 = pintu tertutup, 1 = pintu terbuka penuh dan tangga turun
+    pub door: f32,
+    /// 0..1 tombol pintu sedang ditekan
+    pub button: f32,
+    /// 0..1 nyala mesin
+    pub flame: f32,
+}
+
 const CHUNK: usize = 6;
 const MAX_DIST: f32 = 34.0;
 const EYE: f32 = 0.66;
@@ -350,6 +361,12 @@ fn build_outdoor(map: &Map, atm: &Atmosphere, b: &mut Builder, hs: &[f32]) {
                 6 => col = mixc(col, [205, 235, 238], 0.35 * patch),
                 _ => {}
             }
+            if map.sludge(x, z) {
+                // rawa limbah hitam berminyak
+                col = tint([14, 17, 14], 0.8 + 0.7 * patch);
+                tex = T_FLAT;
+                emissive = false;
+            }
             let pt = |i: i32, k: i32| [i as f32, hat(i, k), k as f32];
             let q = [pt(x, z), pt(x + 1, z), pt(x + 1, z + 1), pt(x, z + 1)];
             let uv = |i: i32, k: i32| [i as f32 * 0.9, k as f32 * 0.9];
@@ -438,13 +455,107 @@ fn build_outdoor(map: &Map, atm: &Atmosphere, b: &mut Builder, hs: &[f32]) {
             }
         }
     }
-    // pesawat pendarat
+    // pesawat pendarat digambar dinamis tiap frame (pintu, tangga, antena bergerak)
+}
+
+/// Titik tengah pesawat pendarat (sel `X`), bila ada.
+pub fn lander_center(map: &Map) -> Option<(f32, f32)> {
     let xs: Vec<(usize, usize)> = (0..map.cells.len()).filter(|i| map.cells[*i] == 5).map(|i| (i % map.w, i / map.w)).collect();
-    if !xs.is_empty() {
-        let n = xs.len() as f32;
-        let cx = xs.iter().map(|c| c.0 as f32 + 0.5).sum::<f32>() / n;
-        let cz = xs.iter().map(|c| c.1 as f32 + 0.5).sum::<f32>() / n;
-        lander(b, cx, cz);
+    if xs.is_empty() {
+        return None;
+    }
+    let n = xs.len() as f32;
+    let cx = xs.iter().map(|c| c.0 as f32 + 0.5).sum::<f32>() / n;
+    let cz = xs.iter().map(|c| c.1 as f32 + 0.5).sum::<f32>() / n;
+    Some((cx, cz))
+}
+
+/// Pesawat pendarat ala stasiun luar angkasa: modul samping + panel surya, jendela menyala, mesin 3 nozzle,
+/// antena radar berputar, pintu geser dan tangga yang turun, serta tombol pintu yang bisa ditekan.
+/// Koordinat lokal: pintu menghadap +x.
+fn lander_dynamic(b: &mut Builder, cx: f32, cz: f32, gy: f32, fx: &ShipFx, time: f32) {
+    b.tris.clear();
+    b.reset();
+    let hull = mat([150, 146, 136], T_METAL);
+    let rust = mat([158, 84, 42], T_METAL);
+    let dark = mat([54, 54, 60], T_METAL);
+    let steel = mat([120, 126, 132], T_METAL);
+    let o = |x: f32, y: f32, z: f32| -> P3 { [cx + x, gy + y, cz + z] };
+    let win = glow([150, 215, 255]);
+    // kaki pendarat
+    for (dx, dz) in [(-1.3f32, -1.3f32), (1.3, -1.3), (-1.3, 1.3), (1.3, 1.3)] {
+        b.tube(o(dx * 1.15, 0.0, dz * 1.15), o(dx * 0.7, 0.8, dz * 0.7), 0.12, 0.16, 6, dark, false);
+        b.tube(o(dx * 1.15, 0.0, dz * 1.15), o(dx * 1.15, 0.1, dz * 1.15), 0.3, 0.3, 8, dark, true);
+    }
+    // badan utama
+    b.bx(o(0.0, 1.45, 0.0), [1.25, 0.75, 1.3], hull);
+    b.bx(o(0.0, 2.33, 0.0), [0.95, 0.14, 1.0], rust);
+    b.bx(o(0.0, 0.62, 0.0), [0.9, 0.09, 0.9], dark);
+    // modul samping + panel surya
+    for sd in [-1.0f32, 1.0] {
+        b.tube(o(0.0, 1.3, sd * 1.3), o(0.0, 1.3, sd * 1.7), 0.22, 0.22, 8, steel, true);
+        b.bx(o(0.0, 1.3, sd * 2.05), [0.75, 0.4, 0.35], hull);
+        b.bx(o(0.0, 1.72, sd * 2.05), [0.7, 0.04, 0.3], rust);
+        for k in 0..3 {
+            b.bx(o(-0.45 + k as f32 * 0.45, 1.34, sd * 2.403), [0.14, 0.14, 0.012], win);
+        }
+        b.tube(o(0.0, 1.7, sd * 2.2), o(0.0, 2.05, sd * 2.9), 0.04, 0.04, 4, steel, false);
+        b.bx(o(0.0, 2.1, sd * 3.3), [0.95, 0.025, 0.55], mat([40, 64, 130], T_GRATE));
+    }
+    // jendela badan utama (belakang dan samping)
+    for x in [-0.7f32, 0.0, 0.7] {
+        for sd in [-1.0f32, 1.0] {
+            b.bx(o(x, 1.6, sd * 1.305), [0.24, 0.2, 0.01], dark);
+            b.bx(o(x, 1.6, sd * 1.312), [0.2, 0.16, 0.01], win);
+        }
+    }
+    // pintu geser ke samping, bukaan terang di baliknya
+    let door = fx.door.clamp(0.0, 1.0);
+    let slide = (door * 2.0).min(1.0);
+    let lad = ((door - 0.45) / 0.55).clamp(0.0, 1.0);
+    b.bx(o(1.255, 1.25, 0.0), [0.01, 0.52, 0.42], mat([255, 190, 90], T_GRATE));
+    b.bx(o(1.27, 1.25, -slide * 0.84), [0.02, 0.52, 0.42], dark);
+    b.bx(o(1.28, 1.95, 0.0), [0.02, 0.09, 0.9], glow([255, 170, 70]));
+    b.bx(o(1.27, 0.7, 0.0), [0.04, 0.05, 0.55], mat([230, 180, 40], T_HAZARD));
+    // tangga turun dari ambang pintu sampai ke tanah
+    if lad > 0.02 {
+        for sd in [-0.3f32, 0.3] {
+            b.tube(o(1.3, 0.78, sd), o(1.3 + 1.15 * lad, 0.78 - 0.78 * lad, sd), 0.03, 0.03, 4, steel, false);
+        }
+        for i in 0..=6 {
+            let t = i as f32 / 6.0 * lad;
+            b.tube(o(1.3 + 1.15 * t, 0.78 - 0.78 * t, -0.3), o(1.3 + 1.15 * t, 0.78 - 0.78 * t, 0.3), 0.022, 0.022, 4, steel, false);
+        }
+    }
+    // tombol pintu (menjorok saat ditekan)
+    let pr = fx.button.clamp(0.0, 1.0);
+    b.bx(o(1.265, 1.2, 0.88), [0.015, 0.14, 0.1], dark);
+    let bc = if door > 0.5 { [255, 70, 60] } else { [70, 255, 110] };
+    b.bx(o(1.29 - 0.022 * pr, 1.2, 0.88), [0.012, 0.06, 0.06], glow(bc));
+    // antena radar berputar
+    b.tube(o(-0.5, 2.45, -0.4), o(-0.5, 3.5, -0.4), 0.05, 0.03, 5, dark, false);
+    b.tube(o(-0.5, 3.5, -0.4), o(-0.5, 3.6, -0.4), 0.12, 0.12, 8, steel, true);
+    let a = time * 1.1;
+    let d = [a.cos(), 0.28, a.sin()];
+    let base = o(-0.5, 3.68, -0.4);
+    let tip = [base[0] + d[0] * 0.28, base[1] + d[1] * 0.28, base[2] + d[2] * 0.28];
+    let horn = [base[0] + d[0] * 0.75, base[1] + d[1] * 0.75, base[2] + d[2] * 0.75];
+    b.tube(base, tip, 0.1, 0.62, 12, mat([225, 228, 230], T_METAL), true);
+    b.tube(tip, horn, 0.025, 0.025, 4, dark, false);
+    b.ell(horn, [0.05, 0.05, 0.05], glow([255, 200, 90]));
+    // lampu suar
+    b.tube(o(0.6, 2.45, 0.5), o(0.6, 3.2, 0.5), 0.05, 0.03, 5, dark, false);
+    b.ell(o(0.6, 3.25, 0.5), [0.09, 0.09, 0.09], glow(if (time * 2.0).sin() > 0.0 { [255, 60, 50] } else { [110, 30, 30] }));
+    // mesin belakang: rumah mesin + 3 nozzle berbentuk lonceng
+    b.bx(o(-1.35, 1.2, 0.0), [0.12, 0.55, 0.95], dark);
+    for (z, r) in [(-0.75f32, 0.3f32), (0.0, 0.4), (0.75, 0.3)] {
+        b.tube(o(-1.45, 1.2, z), o(-2.05, 1.2, z), r * 0.65, r, 12, dark, false);
+        b.tube(o(-1.5, 1.2, z), o(-1.54, 1.2, z), r * 0.72, r * 0.72, 12, rust, true);
+        b.tube(o(-2.04, 1.2, z), o(-2.07, 1.2, z), r * 0.85, r * 0.85, 12, glow([255, 150, 70]), true);
+        if fx.flame > 0.02 {
+            let len = 1.3 * fx.flame * (0.85 + 0.15 * (time * 30.0 + z * 5.0).sin());
+            b.tube(o(-2.07, 1.2, z), o(-2.07 - len, 1.2, z), r * 0.8, 0.03, 10, glow([255, 190, 90]), false);
+        }
     }
 }
 
@@ -743,6 +854,10 @@ pub struct Renderer {
     pub space: SpaceView,
     /// tangan / senjata yang sedang dipegang dan animasi serangannya
     pub hand: HandState,
+    /// keadaan dinamis perabot (tuas kokpit, penjaga toko)
+    pub station_fx: models::StationFx,
+    /// keadaan bagian luar pesawat pendarat (pintu, tangga, tombol, antena)
+    pub ship_fx: ShipFx,
 }
 
 impl Renderer {
@@ -756,6 +871,8 @@ impl Renderer {
             side_texture: None,
             space: SpaceView::empty(),
             hand: HandState::idle(),
+            station_fx: models::StationFx::default(),
+            ship_fx: ShipFx::default(),
         }
     }
 
@@ -817,6 +934,8 @@ impl Renderer {
         let outdoor = atm.theme != 0;
         let space = self.space;
         let hand_state = self.hand;
+        let station_fx = self.station_fx;
+        let ship_fx = self.ship_fx;
         let key = map_key(map, atm.theme);
         if self.scene.as_ref().map_or(true, |s| s.key != key) {
             self.scene = Some(build_scene(map, atm));
@@ -833,7 +952,7 @@ impl Renderer {
         let shift = (cam.pitch * c.focal).clamp(-0.45 * c.h as f32, 0.45 * c.h as f32);
         c.horizon = c.h as f32 * 0.5 + shift;
         let lift = if outdoor { scene.ground(cam.pos.x, cam.pos.y) } else { 0.0 };
-        let view = View { pos: [cam.pos.x, lift + EYE, cam.pos.y], s: cam.angle.sin(), c: cam.angle.cos() };
+        let view = View { pos: [cam.pos.x, lift + EYE + cam.dy, cam.pos.y], s: cam.angle.sin(), c: cam.angle.cos() };
         if outdoor {
             draw_sky(c, atm, cam.angle, time);
         } else {
@@ -898,12 +1017,32 @@ impl Renderer {
                 view.draw(c, t);
             }
         }
+        if outdoor {
+            if let Some((lx, lz)) = lander_center(map) {
+                let gy = scene.ground(lx, lz);
+                lander_dynamic(&mut b, lx, lz, gy, &ship_fx, time);
+                for t in &b.tris {
+                    view.draw(c, t);
+                }
+            }
+        }
         if !outdoor {
             for (ch, pos) in &map.stations {
                 let (yaw, dx, dz) = wall_side(map, *pos);
                 b.tris.clear();
                 b.place([pos.x + dx * 0.3, 0.0, pos.y + dz * 0.3], yaw, 1.0);
-                models::build_station(*ch, time, &mut b);
+                let mut sfx = station_fx;
+                if *ch == 'K' {
+                    // bola mata penjaga toko mengikuti kamera
+                    let (ox, oz) = (pos.x + dx * 0.3, pos.y + dz * 0.3);
+                    let (fxd, fzd) = (yaw.cos(), yaw.sin());
+                    let (wx, wz) = (cam.pos.x - ox, cam.pos.y - oz);
+                    let lx = -fzd * wx + fxd * wz;
+                    let lz = fxd * wx + fzd * wz;
+                    let dl = (lx * lx + lz * lz).sqrt().max(0.3);
+                    sfx.shop_look = [lx / dl, -0.3];
+                }
+                models::build_station_fx(*ch, time, &sfx, &mut b);
                 for t in &b.tris {
                     view.draw(c, t);
                 }
@@ -1125,14 +1264,12 @@ fn draw_hand(c: &mut Canvas, torch: bool, time: f32, hs: &HandState) {
         Held::Torch => {
             // koordinat: x kanan, y atas, z depan
             let (x, y) = (0.30 + bob, -0.225 + bob);
-            b.bx([x, y, 0.56], [0.05, 0.048, 0.13], body);
-            b.bx([x, y + 0.06, 0.54], [0.032, 0.014, 0.09], dark);
-            b.tube([x, y, 0.69], [x - 0.008, y + 0.004, 0.76], 0.042, 0.055, 8, dark, false);
-            let lens = if torch { glow([255, 244, 200]) } else { dark };
-            b.tube([x - 0.008, y + 0.004, 0.752], [x - 0.008, y + 0.004, 0.757], 0.044, 0.044, 8, lens, true);
-            b.bx([x - 0.053, y + 0.008, 0.52], [0.004, 0.016, 0.05], glow([80, 230, 220]));
-            b.tube([x + 0.01, y - 0.05, 0.5], [x + 0.03, y - 0.15, 0.47], 0.038, 0.042, 6, dark, true);
-            b.ell([x + 0.022, y - 0.09, 0.49], [0.062, 0.055, 0.06], glove);
+            // senter terpasang di kepala (lampu kepala): tangan kanan kosong dan bebas
+            let _ = (torch, body, dark);
+            b.ell([x + 0.022, y - 0.05, 0.52], [0.064, 0.056, 0.07], glove);
+            for k in 0..3 {
+                b.ell([x - 0.02 + k as f32 * 0.03, y - 0.02, 0.6], [0.016, 0.02, 0.04], glove);
+            }
             b.tube([x + 0.04, y - 0.11, 0.46], [x + 0.2, y - 0.25, 0.3], 0.055, 0.085, 7, sleeve, false);
             if active {
                 // tinju tangan kiri: terlihat jelas saat memukul tanpa senjata
@@ -1247,7 +1384,7 @@ mod tests {
         for (map, atm) in maps {
             let mut r = Renderer::new();
             r.canvas = Canvas::new(160, 90);
-            let cam = Camera { pos: map.spawn, angle: 0.3, pitch: 0.1 };
+            let cam = Camera { pos: map.spawn, angle: 0.3, pitch: 0.1, dy: 0.0 };
             r.draw_world(&map, &cam, &atm, &[], true, 8.0, 1.0, true);
             assert!(r.canvas.depth.iter().any(|d| *d > 0.0));
         }

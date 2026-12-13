@@ -111,6 +111,8 @@ impl Map {
                     '=' => 2,
                     '%' => 3,
                     '&' => 4,
+                    // rawa limbah (Titan): bisa dilewati, memperlambat dan menghisap
+                    '~' => 6,
                     // badan pesawat pendarat: hanya tabrakan, digambar sebagai model
                     'X' if !ship => 5,
                     '.' => 0,
@@ -149,7 +151,13 @@ impl Map {
     }
 
     pub fn solid(&self, x: i32, y: i32) -> bool {
-        self.cell(x, y) != 0
+        let c = self.cell(x, y);
+        c != 0 && c != 6
+    }
+
+    /// Rawa limbah / pasir hisap?
+    pub fn sludge(&self, x: i32, y: i32) -> bool {
+        self.cell(x, y) == 6
     }
 }
 
@@ -195,7 +203,7 @@ mod tests {
             let m = p.map();
             assert!(m.w >= 20 && m.h >= 20, "{:?} terlalu kecil", p);
             assert!(!m.solid(m.spawn.x as i32, m.spawn.y as i32), "{:?} spawn di dinding", p);
-            let floors = m.cells.iter().filter(|c| **c == 0).count();
+            let floors = m.cells.iter().filter(|c| **c == 0 || **c == 6).count();
             assert_eq!(reachable(&m), floors, "{:?} punya area terpisah", p);
             assert!(m.aliens.len() >= 6, "{:?} sarang alien kurang", p);
             assert!(m.loot.len() >= 10, "{:?} loot kurang", p);

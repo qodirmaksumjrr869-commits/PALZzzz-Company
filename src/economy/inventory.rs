@@ -45,6 +45,8 @@ pub enum ItemKind {
     PulsePistol,
     PlasmaRifle,
     ScatterCannon,
+    RescueRope,
+    GrapplingHook,
 }
 
 pub const ALL_ITEMS: &[ItemKind] = &[
@@ -90,6 +92,8 @@ pub const ALL_ITEMS: &[ItemKind] = &[
     ItemKind::PulsePistol,
     ItemKind::PlasmaRifle,
     ItemKind::ScatterCannon,
+    ItemKind::RescueRope,
+    ItemKind::GrapplingHook,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +251,8 @@ impl ItemKind {
             PowerHammer => d("Power Hammer", "Palu berat jarak dekat: damage 34, ayunan lambat.", C::Weapon, R::Rare, 2400, 960, 3.0, None, true),
             PulsePistol => d("Pulse Pistol", "Pistol energi jarak jauh. Damage 14, jangkauan 14 m.", C::Weapon, R::Uncommon, 1500, 600, 1.0, None, true),
             PlasmaRifle => d("Plasma Rifle", "Senapan plasma jarak jauh. Damage 22, jangkauan 18 m.", C::Weapon, R::Rare, 3200, 1280, 2.5, None, true),
+            RescueRope => d("Tali Penyelamat", "Lempar ke teman yang terjebak (rawa Titan) lalu tarik pelan-pelan. Butuh teman.", C::Hunting, R::Uncommon, 450, 180, 1.0, None, true),
+            GrapplingHook => d("Grappling Hook", "Pengait 3 cakar besi + tali kuat. Lempar ke mana saja untuk menarik diri keluar dari rawa.", C::Hunting, R::Rare, 1800, 720, 1.8, None, true),
             ScatterCannon => d("Scatter Cannon", "Shotgun energi: damage besar, bisa kena beberapa alien.", C::Weapon, R::Epic, 3800, 1520, 3.5, None, true),
         }
     }
@@ -344,7 +350,7 @@ mod tests {
 
     #[test]
     fn catalog_complete() {
-        assert_eq!(ALL_ITEMS.len(), 42);
+        assert_eq!(ALL_ITEMS.len(), 44);
         assert_eq!(ItemKind::Flashlight.def().price, 250);
         assert_eq!(ItemKind::ProtectiveSuit.def().price, 1500);
         assert_eq!(ItemKind::IndustrialCooker.def().price, 4500);

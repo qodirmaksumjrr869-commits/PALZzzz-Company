@@ -43,3 +43,17 @@ Tidak ada server relay online bawaan; untuk internet, forward port UDP 47777 ata
 - Hotbar 10 slot (ketuk untuk memilih/mengisi, tombol UBAH untuk mengganti) + 4 slot khusus senjata (D = dekat, J = jauh).
 - Marketplace: tab Senjata (Plasma Blade, Shock Baton, Power Hammer, Pulse Pistol, Plasma Rifle, Scatter Cannon) dan Bio-Scan Goggles (layar kehijauan + bar darah alien: SEHAT / TERLUKA / SEKARAT).
 - Keyboard: 1-0 pilih hotbar, Q ganti senjata.
+
+## Pembaruan v0.4 (tahap 2)
+- Titan: rawa limbah hitam (`~` di peta). Damage kecil di tepi, makin ke tengah makin terhisap (lambat, lalu tenggelam).
+- Tali Penyelamat (tarik teman pelan-pelan) dan Grappling Hook 3 cakar (tarik diri sendiri) di Marketplace. Pilih slot hotbar lalu ketuk lagi untuk memakai. Tali digambar beranimasi.
+- 6 spesies alien baru; tiap planet kini 4-5 jenis.
+- Senter jadi lampu kepala (tangan kanan bebas).
+- Radar: sapuan berputar ala sonar, barang (kuning), alien (merah), teman + nickname (biru), suara ping tiap putaran.
+- Pengaturan: pilih/ketik nickname.
+
+## Pembaruan v0.5 (tahap 3)
+- Tombol LONCAT dan JONGKOK (keyboard: J dan C). Jongkok memperlambat dan melarang lari.
+- Penjaga toko: bola mata yang mengikuti pemain, marah bila disorot senter terus / senter dinyala-matikan berulang (menggebrak meja), mengejar bila dipukul (damage ringan), kecapekan lalu kembali, dan mengundurkan diri bila dipukul berulang kali lalu diganti alien lain (5 jenis).
+- Tuas kokpit bergerak (didorong saat terbang/mendarat, ditarik saat selesai).
+- Pesawat pendarat dibuat ulang ala stasiun luar angkasa: modul samping + panel surya, jendela menyala, mesin 3 nozzle, antena radar berputar, pintu geser, tangga turun-naik, dan tombol pintu yang bisa ditekan (animasi tombol menjorok). Pintu terbuka otomatis saat mendarat.

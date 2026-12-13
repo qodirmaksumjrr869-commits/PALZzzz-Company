@@ -258,6 +258,11 @@ pub fn build_pose(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink
             b.bx([0.0, 0.7, 0.0], [0.09, 0.03, 0.03], skin([200, 60, 50], T_FLAT));
             b.bx([0.0, 0.3, 0.172], [0.08, 0.09, 0.006], light(color));
         }
+        20 => {
+            // penjaga toko yang keluar dari tokonya (mengejar / kembali / mengundurkan diri)
+            let fx = StationFx { shop_anger: 1.0, shop_variant: eye[0], ..StationFx::default() };
+            merchant(t, &fx, w, g.max(0.4), b);
+        }
         6 => {
             // Terminal CRT di meja
             b.bx([0.0, 0.22, 0.0], [0.4, 0.22, 0.2], mat([84, 78, 66], T_METAL));
@@ -294,7 +299,28 @@ pub fn build_pose(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink
 }
 
 /// Perabot stasiun di pesawat (huruf stasiun), menghadap +z.
+/// Keadaan dinamis perabot stasiun (tuas kokpit, penjaga toko).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StationFx {
+    /// 0..1 tuas kokpit (0 = ditarik, 1 = didorong penuh)
+    pub lever: f32,
+    /// 0..1 kemarahan penjaga toko
+    pub shop_anger: f32,
+    /// 0..1 progres pukulan ke meja (0 = tidak memukul)
+    pub shop_slam: f32,
+    /// penjaga sedang tidak di tempat
+    pub shop_away: bool,
+    /// arah pandang bola mata (-1..1)
+    pub shop_look: [f32; 2],
+    /// jenis alien penjaga toko (0..4)
+    pub shop_variant: u8,
+}
+
 pub fn build_station(c: char, t: f32, b: &mut Builder) {
+    build_station_fx(c, t, &StationFx::default(), b);
+}
+
+pub fn build_station_fx(c: char, t: f32, fx: &StationFx, b: &mut Builder) {
     let steel = mat([104, 108, 112], T_METAL);
     let dark = mat([52, 52, 56], T_METAL);
     let wood = mat([128, 86, 52], T_WOOD);
@@ -311,8 +337,16 @@ pub fn build_station(c: char, t: f32, b: &mut Builder) {
                 let on = ((t * 2.0) as i32 + i * 3) % 4 != 0;
                 b.bx([-0.3 + i as f32 * 0.1, 0.53, 0.12], [0.028, 0.012, 0.028], glow(if on { [255, 150, 40] } else { [90, 40, 20] }));
             }
-            b.tube([0.0, 0.52, 0.02], [0.0, 0.78, 0.14], 0.025, 0.025, 6, steel, false);
-            b.ell([0.0, 0.8, 0.15], [0.055, 0.055, 0.055], glow([220, 60, 50]));
+            // tuas: ditarik ke arah pemain saat diam, didorong ke depan saat terbang/mendarat
+            let lv = fx.lever.clamp(0.0, 1.0);
+            let ang = 0.45 - lv * 1.0;
+            let tip = [0.0, 0.52 + 0.29 * ang.cos(), 0.02 + 0.29 * ang.sin()];
+            b.tube([0.0, 0.52, 0.02], tip, 0.025, 0.025, 6, steel, false);
+            b.ell([tip[0], tip[1] + 0.02, tip[2]], [0.055, 0.055, 0.055], glow(if lv > 0.5 { [255, 130, 50] } else { [220, 60, 50] }));
+            b.bx([0.0, 0.515, 0.02], [0.05, 0.012, 0.05], dark);
+            if lv > 0.5 {
+                b.bx([0.0, 0.53, 0.2], [0.2, 0.012, 0.02], glow([90, 255, 140]));
+            }
         }
         'G' => {
             for y in [0.08f32, 0.52, 0.96] {
@@ -360,7 +394,9 @@ pub fn build_station(c: char, t: f32, b: &mut Builder) {
             // meja toko, rak, dan penjaga toko (makhluk orisinal)
             b.bx([0.0, 0.23, 0.12], [0.74, 0.23, 0.14], wood);
             b.bx([0.0, 0.48, 0.14], [0.8, 0.025, 0.18], mat([70, 66, 70], T_METAL));
-            merchant(t, b);
+            if !fx.shop_away {
+                merchant(t, fx, 0.0, 0.0, b);
+            }
             for y in [0.8f32, 1.15] {
                 b.bx([0.0, y, -0.34], [0.74, 0.02, 0.07], wood);
                 for i in 0..5 {
@@ -413,23 +449,59 @@ pub fn build_station(c: char, t: f32, b: &mut Builder) {
     }
 }
 
-/// Penjaga toko: makhluk tiga mata berkumis tentakel memakai celemek dan topi las.
-fn merchant(t: f32, b: &mut Builder) {
-    let hide = skin([96, 150, 108], T_SPOTS);
+/// Penjaga toko: makhluk bermata bola (jumlah dan warna berbeda tiap jenis) memakai celemek dan topi las.
+/// `walk`/`amt` hanya dipakai saat ia berjalan keluar dari tokonya.
+fn merchant(t: f32, fx: &StationFx, walk: f32, amt: f32, b: &mut Builder) {
+    let variants: [[u8; 3]; 5] = [[96, 150, 108], [150, 100, 170], [176, 124, 80], [90, 130, 190], [172, 170, 92]];
+    let base = variants[(fx.shop_variant % 5) as usize];
+    let hide = skin(mix_col(base, [225, 50, 40], fx.shop_anger.clamp(0.0, 1.0) * 0.7), T_SPOTS);
     let apron = skin([86, 60, 44], T_SKIN);
-    let bob = (t * 1.6).sin() * 0.015;
+    let bob = (t * 1.6).sin() * 0.015 + if fx.shop_anger > 0.5 { (t * 22.0).sin() * 0.006 } else { 0.0 };
     b.ell([0.0, 0.66 + bob, -0.1], [0.24, 0.24, 0.16], apron);
     b.ell([0.0, 0.98 + bob, -0.08], [0.19, 0.17, 0.16], hide);
-    for (x, y, r) in [(-0.085f32, 1.0f32, 0.04f32), (0.085, 1.0, 0.04), (0.0, 1.07, 0.033)] {
-        b.ell([x, y + bob, 0.06], [r, r, 0.03], light([255, 210, 70]));
+    // bola mata: putih + pupil yang mengikuti pemain
+    let eyes: Vec<(f32, f32, f32)> = match fx.shop_variant % 5 {
+        0 => vec![(-0.085, 1.0, 0.04), (0.085, 1.0, 0.04), (0.0, 1.07, 0.033)],
+        1 => vec![(-0.075, 1.02, 0.055), (0.075, 1.02, 0.055)],
+        2 => vec![(-0.09, 0.98, 0.035), (0.09, 0.98, 0.035), (-0.045, 1.07, 0.03), (0.045, 1.07, 0.03)],
+        3 => vec![(0.0, 1.02, 0.085)],
+        _ => vec![(-0.1, 0.98, 0.03), (0.1, 0.98, 0.03), (-0.05, 1.06, 0.03), (0.05, 1.06, 0.03), (0.0, 1.0, 0.035)],
+    };
+    let iris = if fx.shop_anger > 0.4 { [255, 70, 50] } else { [255, 205, 60] };
+    for (x, y, r) in &eyes {
+        b.ell([*x, *y + bob, 0.05], [*r, *r, 0.03], light([248, 246, 240]));
+        let px = x + fx.shop_look[0].clamp(-1.0, 1.0) * r * 0.45;
+        let py = y + bob + fx.shop_look[1].clamp(-1.0, 1.0) * r * 0.35;
+        b.ell([px, py, 0.075], [r * 0.58, r * 0.58, 0.012], light(iris));
+        b.ell([px, py, 0.085], [r * 0.3, r * 0.3, 0.012], mat([10, 10, 16], T_FLAT));
+        if fx.shop_anger > 0.3 {
+            // alis marah miring ke dalam
+            b.tube([*x - r * 1.1 * x.signum(), *y + bob + r * 1.35, 0.07], [*x + r * 0.9 * x.signum(), *y + bob + r * 0.8, 0.07], 0.012, 0.012, 4, hide, false);
+        }
     }
     for i in 0..5 {
         let x = -0.1 + i as f32 * 0.05;
         tentacle(b, [x, 0.91 + bob, 0.06], [x * 0.4, -1.0, 0.15], 0.17, 0.022, hide, t, i as f32, 0.015);
     }
     b.tube([0.0, 1.1 + bob, -0.08], [0.0, 1.2 + bob, -0.1], 0.17, 0.11, 8, skin([70, 74, 82], T_METAL), true);
+    // lengan kanan: menggebrak meja saat marah
+    let sl = fx.shop_slam.clamp(0.0, 1.0);
+    let hand_y = if sl <= 0.0 {
+        0.62
+    } else if sl < 0.4 {
+        0.62 + 0.5 * (sl / 0.4)
+    } else if sl < 0.55 {
+        1.12 - 0.58 * ((sl - 0.4) / 0.15)
+    } else {
+        0.54
+    };
+    let hand = [0.3, hand_y, if sl > 0.0 { 0.2 } else { 0.1 }];
+    b.tube([0.2, 0.8 + bob, -0.06], hand, 0.05, 0.045, 6, hide, false);
+    b.ell(hand, [0.07, 0.06, 0.07], hide);
+    b.tube([-0.2, 0.8 + bob, -0.06], [-0.3, 0.6, 0.08], 0.05, 0.045, 6, hide, false);
     for sd in [-1.0f32, 1.0] {
-        leg(b, [sd * 0.22, 0.76 + bob, -0.08], [sd * 0.36, 0.6, 0.05], [sd * 0.24, 0.53, 0.2], 0.055, hide);
+        let sw = (walk + if sd > 0.0 { std::f32::consts::PI } else { 0.0 }).sin() * 0.12 * amt;
+        leg(b, [sd * 0.22, 0.76 + bob, -0.08], [sd * 0.36, 0.6, 0.05 + sw * 0.5], [sd * 0.24, 0.53, 0.2 + sw], 0.055, hide);
     }
 }
 

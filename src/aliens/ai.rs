@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn species_table_ok() {
-        assert_eq!(crate::aliens::species::SPECIES.len(), 20);
+        assert_eq!(crate::aliens::species::SPECIES.len(), 26);
         for p in crate::planets::ALL_PLANETS {
             for id in p.def().species {
                 assert!(by_id(id).is_some(), "spesies {} tidak ada", id);

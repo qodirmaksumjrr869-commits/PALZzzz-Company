@@ -72,7 +72,7 @@ pub fn def() -> PlanetDef {
         hazard_dps: 0.0,
         oxygen_drain: 0.35,
         wind: 1.0,
-        species: &["dust_grazer", "rust_stalker", "burrow_lurker"],
+        species: &["dust_grazer", "rust_stalker", "burrow_lurker", "canyon_crawler"],
         loot: &[K::ProtoplasmGel, K::ProtoplasmGel, K::SporeMeat, K::MedKit, K::OxygenCanister],
         minerals: &[],
         demand: &[(K::AlienProteinPack, 1.3), (K::Cobaltite, 1.2)],

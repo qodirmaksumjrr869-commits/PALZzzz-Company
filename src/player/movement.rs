@@ -26,7 +26,12 @@ pub fn apply(p: &mut PlayerData, map: &Map, mv: V2, look: f32, sprint: bool, dt:
     } else {
         p.stamina = (p.stamina + 16.0 * dt).min(100.0);
     }
-    let speed = if run { RUN } else { WALK };
+    let mut speed = if run { RUN } else { WALK };
+    // rawa limbah memperlambat; makin terhisap makin sulit bergerak
+    if map.sludge(p.pos.x.floor() as i32, p.pos.y.floor() as i32) {
+        speed *= 0.65;
+    }
+    speed *= 1.0 - 0.85 * p.sink.clamp(0.0, 1.0);
     p.pos = move_circle(map, p.pos, d * (speed * dt), 0.22);
     moving
 }

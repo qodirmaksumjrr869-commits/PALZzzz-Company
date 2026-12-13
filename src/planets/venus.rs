@@ -72,7 +72,7 @@ pub fn def() -> PlanetDef {
         hazard_dps: 1.4,
         oxygen_drain: 0.5,
         wind: 0.4,
-        species: &["smog_drifter", "furnace_guard", "ash_hunter", "cinder_queen"],
+        species: &["smog_drifter", "furnace_guard", "ash_hunter", "cinder_queen", "acid_mothling"],
         loot: &[K::SporeMeat, K::CrystalScales, K::GlowGland, K::MedKit, K::OxygenCanister],
         minerals: &[],
         demand: &[(K::BioEnergyFood, 1.4), (K::SyntheticAlienMeat, 1.2)],

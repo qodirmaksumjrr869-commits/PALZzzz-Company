@@ -18,6 +18,10 @@ pub struct StateSnap {
     pub players: Vec<PlayerData>,
     pub aliens: Vec<Alien>,
     pub ground: Vec<GroundItem>,
+    #[serde(default)]
+    pub door_open: bool,
+    #[serde(default)]
+    pub shop: crate::world::Shopkeeper,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

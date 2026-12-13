@@ -26,6 +26,8 @@ const HAMMER: Art = [".dddddd...", ".dwwwwd...", ".dddddd...", "...oo.....", "..
 const PISTOL: Art = ["..........", "..........", ".dddddddd.", ".dkkkkkgd.", ".dddddddd.", ".dd.dd....", ".dd.d.....", ".dd.......", ".dd.......", ".........."];
 const RIFLE: Art = ["..........", "..........", "..........", "dddddddddd", "dkkkkkgggd", "dddddddddd", "dd..dd....", "dd..d.....", "..........", ".........."];
 const CANNON: Art = ["..........", "dddddddddd", "dkkkkkkggd", "dddddddddd", "dddddddddd", "dkkkkkkggd", "dddddddddd", "dd.dd.....", "dd........", ".........."];
+const ROPE: Art = ["..........", ".oooooooo.", "oyyyyyyyyo", "o.oooooo.o", "oyyyyyyyyo", "o.oooooo.o", "oyyyyyyyyo", ".oooooooo.", "........o.", ".......o.."];
+const HOOK: Art = ["...dd.....", "...dd.....", "...dd.....", "...dd.....", "...dd.....", "d..dd..d..", "dd.dd.dd..", ".dddddd...", "..dddd....", "...dd....."];
 const LOCK: Art = ["..........", "...dddd...", "..dd..dd..", "..d....d..", ".wwwwwwww.", ".wwwwwwww.", ".wwwddwww.", ".wwwddwww.", ".wwwwwwww.", ".........."];
 
 fn colour(ch: char) -> Option<Color> {
@@ -76,6 +78,8 @@ fn art_of(k: ItemKind) -> &'static Art {
         K::MedKit => &MEDKIT,
         K::DataChip => &CHIP,
         K::BioGoggles => &GOGGLES,
+        K::RescueRope => &ROPE,
+        K::GrapplingHook => &HOOK,
         K::PlasmaBlade => &BLADE,
         K::ShockBaton => &BATON,
         K::PowerHammer => &HAMMER,
