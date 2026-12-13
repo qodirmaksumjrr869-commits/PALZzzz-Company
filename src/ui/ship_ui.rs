@@ -1,4 +1,5 @@
 //! Panel terminal di dalam pesawat: cockpit, storage, pengolahan, misi/kontrak, upgrade, istirahat.
+use crate::ui::text::{draw_text};
 use super::*;
 use crate::common::{clip, dur_text, fmt_cr};
 use crate::economy::contracts::Status;

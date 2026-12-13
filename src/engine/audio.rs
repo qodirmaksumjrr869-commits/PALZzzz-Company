@@ -163,6 +163,9 @@ pub struct Audio {
 
 async fn load(samples: Vec<f32>) -> Option<Sound> {
     let bytes = wav(&samples);
+    // beri satu frame tiap suara agar aplikasi tidak membeku saat start
+    crate::boot::loading("Memuat suara...");
+    macroquad::prelude::next_frame().await;
     load_sound_from_bytes(&bytes).await.ok()
 }
 

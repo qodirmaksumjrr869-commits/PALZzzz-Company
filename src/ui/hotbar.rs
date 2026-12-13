@@ -1,5 +1,6 @@
 //! Hotbar 10 slot barang + 4 slot khusus senjata (jarak dekat / jauh).
 //! Semuanya cukup diketuk di layar: slot kosong membuka pemilih cepat, tanpa masuk ke tas.
+use crate::ui::text::{draw_text};
 use super::*;
 use crate::economy::inventory::ItemKind;
 use crate::player::{PlayerData, HOTBAR, WEAPON_SLOTS};

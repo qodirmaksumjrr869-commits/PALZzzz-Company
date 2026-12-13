@@ -15,7 +15,7 @@ struct SaveFile {
     world: World,
 }
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     if cfg!(target_os = "android") && fs::create_dir_all(ANDROID_DIR).is_ok() {
         return PathBuf::from(ANDROID_DIR);
     }

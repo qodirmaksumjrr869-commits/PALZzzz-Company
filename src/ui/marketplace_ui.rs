@@ -1,4 +1,5 @@
 //! TOKO ANTARBINTANG: adegan kios 3D dengan penjaga toko, lalu daftar barang bergambar.
+use crate::ui::text::{draw_text};
 use super::*;
 use crate::common::{clock_text, fmt_cr};
 use crate::economy::inventory::{stack_count, Category, ItemKind, ALL_ITEMS};

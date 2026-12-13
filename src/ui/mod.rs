@@ -1,4 +1,6 @@
 //! UI immediate-mode bertema terminal industri oranye. Semua ukuran relatif terhadap tinggi layar.
+pub mod text;
+use text::{draw_text, measure_text};
 pub mod hotbar;
 pub mod hud;
 pub mod icons;

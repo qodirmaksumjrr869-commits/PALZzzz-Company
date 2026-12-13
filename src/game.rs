@@ -990,7 +990,7 @@ impl Game {
             let fwd = V2::from_angle(yaw);
             let atk = if sh.hit_cd > 0.9 { (((1.2 - sh.hit_cd) / 0.3) * std::f32::consts::PI).sin().max(0.0) } else { 0.0 };
             let amt = if sh.mode == ShopMode::Chase { 1.0 } else { 0.7 };
-            sprites.push(SpriteDraw { pos: sh.pos, shape: 20, color: [100, 150, 110], eye: [sh.variant, 0, 0], size: 0.75, lift: -0.52, yaw, pose: Pose { walk: sh.pos.dot(fwd) * 5.5 / 0.75, amt, atk, hurt: 0.0 }, fall: 0.0 });
+            sprites.push(SpriteDraw { pos: sh.pos, shape: 20, color: [100, 150, 110], eye: [sh.variant, 0, 0], size: 0.75, lift: 0.0, yaw, pose: Pose { walk: sh.pos.dot(fwd) * 5.5 / 0.75, amt, atk, hurt: 0.0 }, fall: 0.0 });
         }
         let mut new_prev: Vec<(u32, V2, f32)> = Vec::new();
         for p in &self.world.players {

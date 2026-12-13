@@ -1,3 +1,4 @@
+use crate::ui::text::{draw_text, measure_text};
 use super::settings::tr;
 use super::*;
 use crate::common::{clock_text, fmt_cr, V2};

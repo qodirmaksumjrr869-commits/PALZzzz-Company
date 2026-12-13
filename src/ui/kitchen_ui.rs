@@ -1,4 +1,5 @@
 //! Dapur / laboratorium: adegan kompor 3D, deretan slot produksi, dan daftar resep bergambar.
+use crate::ui::text::{draw_text, measure_text};
 use super::*;
 use crate::common::{clip, fmt_cr};
 use crate::crafting::cooking::stage_name;

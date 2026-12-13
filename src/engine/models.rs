@@ -500,8 +500,16 @@ fn merchant(t: f32, fx: &StationFx, walk: f32, amt: f32, b: &mut Builder) {
     b.ell(hand, [0.07, 0.06, 0.07], hide);
     b.tube([-0.2, 0.8 + bob, -0.06], [-0.3, 0.6, 0.08], 0.05, 0.045, 6, hide, false);
     for sd in [-1.0f32, 1.0] {
-        let sw = (walk + if sd > 0.0 { std::f32::consts::PI } else { 0.0 }).sin() * 0.12 * amt;
-        leg(b, [sd * 0.22, 0.76 + bob, -0.08], [sd * 0.36, 0.6, 0.05 + sw * 0.5], [sd * 0.24, 0.53, 0.2 + sw], 0.055, hide);
+        if amt > 0.0 {
+            // di luar toko: dua kaki yang melangkah bergantian, dengan sepatu bot
+            let step = (walk + if sd > 0.0 { std::f32::consts::PI } else { 0.0 }).sin() * amt;
+            let up = step.max(0.0) * 0.07;
+            let z = -0.08 + step * 0.17;
+            leg(b, [sd * 0.12, 0.5, -0.09], [sd * 0.14, 0.27 + up, z * 0.5 + 0.06], [sd * 0.14, 0.07 + up, z], 0.085, hide);
+            b.bx([sd * 0.14, 0.04 + up, z + 0.05], [0.075, 0.04, 0.12], skin([52, 44, 40], T_SKIN));
+        } else {
+            leg(b, [sd * 0.22, 0.76 + bob, -0.08], [sd * 0.36, 0.6, 0.05], [sd * 0.24, 0.53, 0.2], 0.055, hide);
+        }
     }
 }
 
