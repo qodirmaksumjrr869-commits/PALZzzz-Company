@@ -13,6 +13,10 @@ pub enum Target {
 pub fn find(map: &Map, ground: &[GroundItem], pos: V2) -> Option<Target> {
     let mut best: Option<(f32, Target)> = None;
     for (c, p) in &map.stations {
+        // titik pendaratan planet bukan lagi tombol: naik pesawat lewat tangga
+        if *c == 'S' {
+            continue;
+        }
         let d = pos.dist(*p);
         if d < 1.9 && best.map_or(true, |b| d < b.0) {
             best = Some((d, Target::Station(*c)));

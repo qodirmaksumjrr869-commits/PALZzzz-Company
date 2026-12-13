@@ -287,6 +287,8 @@ pub struct PanelOut {
     pub cmds: Vec<Cmd>,
     pub close: bool,
     pub save_slot: Option<usize>,
+    /// 1 = kamera luar, 2 = setir mode roda
+    pub view: u8,
 }
 
 /// Tombol pengubah jumlah (1/5/25) di pojok kanan atas area.

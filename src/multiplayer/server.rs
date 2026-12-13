@@ -58,7 +58,7 @@ impl Server {
                         world.note(None, format!("{} bergabung", name));
                     }
                 }
-                Msg::Input { pos, angle, flashlight, sprint } => {
+                Msg::Input { pos, angle, flashlight, sprint, aboard } => {
                     if let Some(pid) = self.pid_of(from) {
                         if let Some(c) = self.clients.iter_mut().find(|c| c.pid == pid) {
                             c.last_seen = now;
@@ -67,10 +67,13 @@ impl Server {
                             p.connected = true;
                             // anti-teleport sederhana: abaikan lompatan posisi besar
                             // saat ditarik tali / grappling, posisi diatur host
-                            if p.alive && p.pos.dist(pos) < 8.0 && p.pulled_by.is_none() && p.grapple.is_none() {
-                                p.pos = pos;
+                            // input basi dari peta sebelumnya (baru masuk/keluar pesawat) diabaikan
+                            if aboard == p.aboard {
+                                if p.alive && p.pos.dist(pos) < 8.0 && p.pulled_by.is_none() && p.grapple.is_none() {
+                                    p.pos = pos;
+                                }
+                                p.angle = angle;
                             }
-                            p.angle = angle;
                             p.flashlight = flashlight;
                             p.sprinting = sprint;
                         }
@@ -125,6 +128,8 @@ impl Server {
                 aliens: world.aliens.clone(),
                 ground: world.ground.clone(),
                 door_open: world.door_open,
+                ship_pos: world.ship_pos,
+                ship_heading: world.ship_heading,
                 shop: world.shop.clone(),
             };
             let msg = Msg::State(Box::new(snap));

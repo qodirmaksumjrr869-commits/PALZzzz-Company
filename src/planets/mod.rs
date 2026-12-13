@@ -43,7 +43,9 @@ impl PlanetId {
         }
     }
     pub fn map(self) -> Map {
-        Map::parse(self.def().map, false)
+        let mut m = Map::parse(self.def().map, false);
+        m.expand(self.index());
+        m
     }
     pub fn index(self) -> usize {
         self as usize
@@ -86,6 +88,9 @@ pub struct Map {
     pub minerals: Vec<V2>,
     pub aliens: Vec<V2>,
     pub stations: Vec<(char, V2)>,
+    /// tinggi pijakan per sel (anak tangga dan lantai atas)
+    pub elev: Vec<f32>,
+    pub roof: Vec<bool>,
 }
 
 impl Map {
@@ -139,7 +144,72 @@ impl Map {
                 cells[y * w + x] = c;
             }
         }
-        Map { w, h, cells, spawn, loot, minerals, aliens, stations }
+        Map { w, h, cells, spawn, loot, minerals, aliens, stations, elev: vec![0.0; w * h], roof: vec![false; w * h] }
+    }
+
+    /// Perluas lapangan menjadi 140x128 dengan batu tersebar dan empat menara bertangga.
+    fn expand(&mut self, seed: usize) {
+        const TOWER: [&str; 7] = ["#########", "#.123456#", "#.#####7#", "#..#88888", "#..#88888", "#...#####", "###..####"];
+        let (ow, oh, w, h) = (self.w, self.h, 140usize, 128usize);
+        let mut cells = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let inside_old = x > 0 && y > 0 && x + 1 < ow && y + 1 < oh;
+                let far = x > ow + 1 || y > oh + 1;
+                cells[y * w + x] = if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                    1
+                } else if inside_old {
+                    self.cells[y * ow + x]
+                } else if far && x % 7 == 3 && y % 6 == 2 && (x * 31 + y * 17 + seed * 13) % 5 < 3 {
+                    1
+                } else {
+                    0
+                };
+            }
+        }
+        self.elev = vec![0.0; w * h];
+        self.roof = vec![false; w * h];
+        for (tx, ty) in [(72usize, 18usize), (112, 46), (28, 82), (94, 98)] {
+            for y in ty - 1..ty + 8 {
+                for x in tx - 1..tx + 10 {
+                    cells[y * w + x] = 0;
+                }
+            }
+            for (dy, row) in TOWER.iter().enumerate() {
+                for (dx, ch) in row.chars().enumerate() {
+                    let i = (ty + dy) * w + tx + dx;
+                    // kolom paling kanan selalu dinding
+                    if ch == '#' || dx == 8 {
+                        cells[i] = 7;
+                        continue;
+                    }
+                    self.roof[i] = true;
+                    self.elev[i] = ch.to_digit(10).map_or(0.0, |n| n as f32 * 0.3);
+                }
+            }
+            let deck = |dx: f32, dy: f32| V2::new(tx as f32 + dx, ty as f32 + dy);
+            self.loot.push(deck(4.5, 3.5));
+            self.loot.push(deck(6.5, 4.5));
+            self.minerals.push(deck(5.5, 4.5));
+            self.aliens.push(deck(4.5, 9.5));
+        }
+        for p in [V2::new(64.5, 60.5), V2::new(120.5, 16.5), V2::new(60.5, 112.5), V2::new(126.5, 112.5)] {
+            self.aliens.push(p);
+            self.loot.push(p + V2::new(1.0, 0.0));
+            self.minerals.push(p + V2::new(0.0, 1.0));
+        }
+        self.w = w;
+        self.h = h;
+        self.cells = cells;
+    }
+
+    pub fn elev_at(&self, p: V2) -> f32 {
+        let (x, y) = (p.x as usize, p.y as usize);
+        if x < self.w && y < self.h {
+            self.elev[y * self.w + x]
+        } else {
+            0.0
+        }
     }
 
     pub fn cell(&self, x: i32, y: i32) -> u8 {
@@ -219,7 +289,7 @@ mod tests {
     #[test]
     fn ship_map_valid() {
         let m = ship_map();
-        assert_eq!(m.stations.len(), 9);
+        assert_eq!(m.stations.len(), 10);
         for (i, a) in m.stations.iter().enumerate() {
             for b in &m.stations[i + 1..] {
                 assert!(a.1.dist(b.1) >= 3.0, "stasiun {} dan {} terlalu dekat", a.0, b.0);

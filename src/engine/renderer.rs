@@ -80,6 +80,11 @@ impl HandState {
 pub struct ShipFx {
     /// 0 = pintu tertutup, 1 = pintu terbuka penuh dan tangga turun
     pub door: f32,
+    /// mode roda: aktif, geser dari sel parkir, arah badan, jarak tempuh
+    pub wheels: bool,
+    pub off: [f32; 2],
+    pub yaw: f32,
+    pub roll: f32,
     /// 0..1 tombol pintu sedang ditekan
     pub button: f32,
     /// 0..1 nyala mesin
@@ -158,7 +163,8 @@ impl Scene {
 fn map_key(map: &Map, theme: u8) -> u64 {
     let mut h = 1469598103934665603u64 ^ theme as u64;
     for c in &map.cells {
-        h = (h ^ *c as u64).wrapping_mul(1099511628211);
+        let c = if *c == 5 { 0 } else { *c };
+        h = (h ^ c as u64).wrapping_mul(1099511628211);
     }
     h ^ ((map.w as u64) << 32)
 }
@@ -174,7 +180,7 @@ fn heights(map: &Map, outdoor: bool) -> Vec<f32> {
             let mut flat = false;
             for (dx, dz) in [(-1i32, -1i32), (0, -1), (-1, 0), (0, 0)] {
                 let c = map.cell(x as i32 + dx, z as i32 + dz);
-                flat |= c == 2 || c == 3 || c == 5;
+                flat |= c == 2 || c == 3 || c == 5 || c == 7;
             }
             let spawn_d = V2::new(x as f32, z as f32).dist(map.spawn);
             let k = ((spawn_d - 2.5) / 4.0).clamp(0.0, 1.0);
@@ -383,7 +389,28 @@ fn build_outdoor(map: &Map, atm: &Atmosphere, b: &mut Builder, hs: &[f32]) {
             // ---- rintangan
             let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
             let y = (hat(x, z) + hat(x + 1, z) + hat(x, z + 1) + hat(x + 1, z + 1)) * 0.25;
+            let i = z as usize * map.w + x as usize;
+            let e = map.elev[i];
+            if e > 0.0 {
+                b.reset();
+                b.boxf([cx, e * 0.5, cz], [0.5, e * 0.5, 0.5], mat(tint(atm.walls[1], 0.7 + 0.1 * (x + z).rem_euclid(3) as f32), T_METAL), 1 | 4 | 8 | 16 | 32);
+            }
+            if map.roof[i] {
+                b.reset();
+                b.boxf([cx, 4.25, cz], [0.5, 0.05, 0.5], mat(tint(atm.walls[1], 0.5), T_METAL), 1 | 2);
+            }
             match map.cell(x, z) {
+                7 => {
+                    let mut faces = 1u8;
+                    for (bit, dx, dz) in [(4u8, -1i32, 0i32), (8, 1, 0), (16, 0, -1), (32, 0, 1)] {
+                        if map.cell(x + dx, z + dz) != 7 {
+                            faces |= bit;
+                        }
+                    }
+                    let tex = if (x + z) % 3 == 0 { T_WINDOW } else { T_CONCRETE };
+                    b.reset();
+                    b.boxf([cx, 2.15, cz], [0.5, 2.15, 0.5], mat(atm.walls[1], tex), faces);
+                }
                 1 => {
                     let edge = x.min(z).min(map.w as i32 - 1 - x).min(map.h as i32 - 1 - z);
                     let height = if edge < 1 { 2.6 + 2.2 * hash2(seed, 4) } else if edge < 3 { 1.6 + 1.4 * hash2(seed, 4) } else { 0.7 + 1.1 * hash2(seed, 4) };
@@ -482,8 +509,21 @@ fn lander_dynamic(b: &mut Builder, cx: f32, cz: f32, gy: f32, fx: &ShipFx, time:
     let steel = mat([120, 126, 132], T_METAL);
     let o = |x: f32, y: f32, z: f32| -> P3 { [cx + x, gy + y, cz + z] };
     let win = glow([150, 215, 255]);
-    // kaki pendarat
-    for (dx, dz) in [(-1.3f32, -1.3f32), (1.3, -1.3), (-1.3, 1.3), (1.3, 1.3)] {
+    // kaki pendarat (diganti roda setelah mode roda dipakai)
+    let gy = gy + if fx.wheels { (fx.roll * 7.0).sin() * 0.035 } else { 0.0 };
+    let o = |x: f32, y: f32, z: f32| -> P3 { [cx + x, gy + y, cz + z] };
+    if fx.wheels {
+        let (s, c) = (fx.roll / 0.36).sin_cos();
+        for sd in [-1.0f32, 1.0] {
+            for x in [-1.1f32, 0.0, 1.1] {
+                b.tube(o(x, 0.36, sd * 1.4), o(x, 0.36, sd * 1.75), 0.36, 0.36, 10, dark, true);
+                b.tube(o(x - c * 0.28, 0.36 - s * 0.28, sd * 1.77), o(x + c * 0.28, 0.36 + s * 0.28, sd * 1.77), 0.04, 0.04, 4, steel, false);
+                // peredam kejut
+                b.tube(o(x, 0.36, sd * 1.4), o(x * 0.8, 0.8, sd * 1.0), 0.07, 0.07, 6, steel, false);
+            }
+        }
+    }
+    for (dx, dz) in [(-1.3f32, -1.3f32), (1.3, -1.3), (-1.3, 1.3), (1.3, 1.3)].into_iter().filter(|_| !fx.wheels) {
         b.tube(o(dx * 1.15, 0.0, dz * 1.15), o(dx * 0.7, 0.8, dz * 0.7), 0.12, 0.16, 6, dark, false);
         b.tube(o(dx * 1.15, 0.0, dz * 1.15), o(dx * 1.15, 0.1, dz * 1.15), 0.3, 0.3, 8, dark, true);
     }
@@ -555,6 +595,14 @@ fn lander_dynamic(b: &mut Builder, cx: f32, cz: f32, gy: f32, fx: &ShipFx, time:
         if fx.flame > 0.02 {
             let len = 1.3 * fx.flame * (0.85 + 0.15 * (time * 30.0 + z * 5.0).sin());
             b.tube(o(-2.07, 1.2, z), o(-2.07 - len, 1.2, z), r * 0.8, 0.03, 10, glow([255, 190, 90]), false);
+        }
+    }
+    let (s, c) = fx.yaw.sin_cos();
+    for t in b.tris.iter_mut() {
+        for p in t.p.iter_mut() {
+            let (dx, dz) = (p[0] - cx, p[2] - cz);
+            p[0] = cx + dx * c - dz * s;
+            p[2] = cz + dx * s + dz * c;
         }
     }
 }
@@ -858,6 +906,7 @@ pub struct Renderer {
     pub station_fx: models::StationFx,
     /// keadaan bagian luar pesawat pendarat (pintu, tangga, tombol, antena)
     pub ship_fx: ShipFx,
+    pub tracks: Vec<[f32; 3]>,
 }
 
 impl Renderer {
@@ -873,6 +922,7 @@ impl Renderer {
             hand: HandState::idle(),
             station_fx: models::StationFx::default(),
             ship_fx: ShipFx::default(),
+            tracks: Vec::new(),
         }
     }
 
@@ -983,7 +1033,7 @@ impl Renderer {
             if rel[2] < -1.5 || rel[2] > max_dist * 0.85 || rel[0].abs() > rel[2].max(0.0) * FOV_T + 2.5 {
                 continue;
             }
-            let gy = scene.ground(s.pos.x, s.pos.y);
+            let gy = scene.ground(s.pos.x, s.pos.y) + map.elev_at(s.pos);
             let phase = s.pos.x * 1.7 + s.pos.y * 2.3;
             b.tris.clear();
             // bayangan bulat
@@ -1020,10 +1070,28 @@ impl Renderer {
         if outdoor {
             if let Some((lx, lz)) = lander_center(map) {
                 let gy = scene.ground(lx, lz);
-                lander_dynamic(&mut b, lx, lz, gy, &ship_fx, time);
+                lander_dynamic(&mut b, lx + ship_fx.off[0], lz + ship_fx.off[1], gy, &ship_fx, time);
                 for t in &b.tris {
                     view.draw(c, t);
                 }
+            }
+        }
+        if outdoor {
+            // jejak roda di tanah
+            b.tris.clear();
+            b.reset();
+            for t in &self.tracks {
+                let (s, co) = t[2].sin_cos();
+                for side in [-1.6f32, 1.6] {
+                    let p = |a: f32, w: f32| {
+                        let (x, z) = (t[0] + co * a - s * (side + w), t[1] + s * a + co * (side + w));
+                        [x, scene.ground(x, z) + 0.025, z]
+                    };
+                    b.quad([p(-0.18, -0.15), p(0.18, -0.15), p(0.18, 0.15), p(-0.18, 0.15)], 1.0, 1.0, mat([40, 26, 22], T_GRATE));
+                }
+            }
+            for t in &b.tris {
+                view.draw(c, t);
             }
         }
         if !outdoor {

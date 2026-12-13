@@ -29,7 +29,19 @@ fn slot_path(slot: usize) -> PathBuf {
 /// Simpan dunia ke slot (hanya posisi aman: di pesawat).
 pub fn save(slot: usize, world: &World) -> Result<(), String> {
     let mut w = world.clone();
+    if w.location != Location::Ship {
+        for p in w.players.iter_mut() {
+            if !p.aboard {
+                p.pos = crate::world::SHIP_SPAWN;
+            }
+        }
+        w.door_open = false;
+    }
+    for p in w.players.iter_mut() {
+        p.aboard = false;
+    }
     w.location = Location::Ship;
+    w.ship_pos = None;
     w.aliens.clear();
     w.ground.clear();
     w.company.ship.travel = None;

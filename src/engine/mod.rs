@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod camera;
 pub mod collision;
+pub mod lander;
 pub mod lighting;
 pub mod mesh;
 pub mod models;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PORT: u16 = 47777;
 pub const MAGIC: u32 = 0x50414C5A;
-pub const PROTO: u32 = 1;
+pub const PROTO: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateSnap {
@@ -20,6 +20,8 @@ pub struct StateSnap {
     pub ground: Vec<GroundItem>,
     #[serde(default)]
     pub door_open: bool,
+    pub ship_pos: Option<V2>,
+    pub ship_heading: f32,
     #[serde(default)]
     pub shop: crate::world::Shopkeeper,
 }
@@ -30,7 +32,7 @@ pub enum Msg {
     Welcome { player_id: u32, lobby_id: u32 },
     Reject { reason: String },
     /// posisi, rotasi kamera, status pemain
-    Input { pos: V2, angle: f32, flashlight: bool, sprint: bool },
+    Input { pos: V2, angle: f32, flashlight: bool, sprint: bool, aboard: bool },
     Command(Cmd),
     State(Box<StateSnap>),
     CompanySnap(Box<Company>),
@@ -68,7 +70,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let m = Msg::Input { pos: V2::new(1.0, 2.0), angle: 0.5, flashlight: true, sprint: false };
+        let m = Msg::Input { pos: V2::new(1.0, 2.0), angle: 0.5, flashlight: true, sprint: false, aboard: false };
         let b = encode(&m);
         match decode(&b) {
             Some(Msg::Input { pos, flashlight, .. }) => {

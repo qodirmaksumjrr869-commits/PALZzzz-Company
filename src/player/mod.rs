@@ -63,6 +63,9 @@ pub struct PlayerData {
     pub grapple: Option<V2>,
     #[serde(default)]
     pub grapple_t: f32,
+    /// berada di dalam pesawat yang sedang mendarat
+    #[serde(default)]
+    pub aboard: bool,
 }
 
 impl PlayerData {
@@ -96,6 +99,7 @@ impl PlayerData {
             pull_t: 0.0,
             grapple: None,
             grapple_t: 0.0,
+            aboard: false,
         }
     }
 

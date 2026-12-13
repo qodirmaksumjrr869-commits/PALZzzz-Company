@@ -73,6 +73,12 @@ pub enum Cmd {
     Door,
     /// lempar grappling hook untuk menarik diri sendiri
     Grapple,
+    /// naik ke pesawat lewat tangga
+    Board,
+    /// turun dari pesawat lewat pintu di dalam
+    Disembark,
+    /// (gas, belok) mode roda
+    Drive(f32, f32),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -141,6 +147,13 @@ pub struct World {
     /// pintu + tangga pesawat terbuka (hanya saat di planet)
     #[serde(default)]
     pub door_open: bool,
+    /// posisi pesawat setelah disetir (None = titik pendaratan)
+    #[serde(default)]
+    pub ship_pos: Option<V2>,
+    #[serde(default)]
+    pub ship_heading: f32,
+    #[serde(skip)]
+    pub drive: (f32, f32, f32),
     #[serde(default)]
     pub shop: Shopkeeper,
     #[serde(skip)]
@@ -177,6 +190,9 @@ impl World {
             next_pid: 0,
             rng,
             door_open: false,
+            ship_pos: None,
+            ship_heading: 0.0,
+            drive: (0.0, 0.0, 0.0),
             shop: Shopkeeper::default(),
             events: Vec::new(),
         }
@@ -227,8 +243,34 @@ impl World {
         self.players.iter().position(|p| p.id == pid).ok_or_else(|| "Pemain tidak ditemukan".to_string())
     }
 
-    fn need_ship(&self) -> Result<(), String> {
+    /// Pemain berada di dalam pesawat (di orbit, atau sudah naik saat mendarat).
+    pub fn in_ship(&self, pid: u32) -> bool {
+        self.location == Location::Ship || self.player(pid).map_or(false, |p| p.aboard)
+    }
+
+    fn need_outside(&self, pid: u32) -> Result<(), String> {
+        if self.in_ship(pid) {
+            Err("Hanya bisa dilakukan di luar pesawat".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Semua kru yang masih terhubung sudah di dalam pesawat?
+    fn crew_aboard(&self) -> Result<(), String> {
         if self.location == Location::Ship {
+            return Ok(());
+        }
+        let out: Vec<&str> = self.players.iter().filter(|p| p.connected && !p.aboard).map(|p| p.name.as_str()).collect();
+        if out.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Tunggu kru di luar: {}", out.join(", ")))
+        }
+    }
+
+    fn need_ship(&self, pid: u32) -> Result<(), String> {
+        if self.in_ship(pid) {
             Ok(())
         } else {
             Err("Hanya bisa dilakukan di pesawat".to_string())
@@ -265,15 +307,60 @@ impl World {
     pub fn apply(&mut self, pid: u32, cmd: Cmd) -> Result<String, String> {
         match cmd {
             Cmd::Door => {
-                self.planet()?;
+                let map = self.planet()?.map();
+                if self.door_open && self.players.iter().any(|p| !p.aboard && crate::engine::lander::on_ladder(&map, p.pos)) {
+                    return Err("Masih ada kru di tangga".to_string());
+                }
                 self.door_open = !self.door_open;
                 Ok(if self.door_open { "Pintu terbuka, tangga turun".to_string() } else { "Tangga naik, pintu tertutup".to_string() })
             }
+            Cmd::Drive(gas, turn) => {
+                self.planet()?;
+                self.need_ship(pid)?;
+                self.crew_aboard()?;
+                if self.ship_pos.is_none() {
+                    self.ship_pos = crate::engine::renderer::lander_center(&self.location_map()).map(|c| V2::new(c.0, c.1));
+                }
+                self.door_open = false;
+                self.drive = (gas.clamp(-1.0, 1.0), turn.clamp(-1.0, 1.0), 0.35);
+                Ok(String::new())
+            }
+            Cmd::Board => {
+                let map = self.planet()?.map();
+                let pi = self.pidx(pid)?;
+                let p = &mut self.players[pi];
+                if !self.door_open || p.aboard || !p.alive || !crate::engine::lander::near_door(&map, p.pos) {
+                    return Ok(String::new());
+                }
+                p.aboard = true;
+                p.pos = V2::new(SHIP_SPAWN.x + 0.1, SHIP_SPAWN.y);
+                p.angle = 0.0;
+                p.sink = 0.0;
+                p.pulled_by = None;
+                p.grapple = None;
+                Ok("Masuk ke pesawat. Pantau kru lewat radar di Cockpit.".to_string())
+            }
+            Cmd::Disembark => {
+                let map = self.planet()?.map();
+                if !self.door_open {
+                    return Err("Buka pintu dulu".to_string());
+                }
+                let pi = self.pidx(pid)?;
+                let door = crate::planets::ship_map().stations.iter().find(|s| s.0 == 'P').map(|s| s.1);
+                let p = &mut self.players[pi];
+                if !p.aboard || !p.alive || door.map_or(true, |d| p.pos.dist(d) > 2.6) {
+                    return Ok(String::new());
+                }
+                p.aboard = false;
+                p.pos = crate::engine::lander::exit_pos(&map);
+                p.angle = 0.0;
+                Ok(String::new())
+            }
             Cmd::Buy(kind, qty) => {
-                if self.location == Location::Ship && self.shop.mode != ShopMode::Behind {
+                if self.in_ship(pid) && self.shop.mode != ShopMode::Behind {
                     return Err("Penjaga toko sedang tidak di tempat!".to_string());
                 }
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let qty = qty.clamp(1, 99);
                 let pi = self.pidx(pid)?;
                 let d = kind.def();
@@ -322,10 +409,10 @@ impl World {
                 Ok(format!("Membeli {} x{} ({})", d.name, qty, fmt_cr(total)))
             }
             Cmd::Sell(kind, qty, from_storage) => {
-                if self.location == Location::Ship && self.shop.mode != ShopMode::Behind {
+                if self.in_ship(pid) && self.shop.mode != ShopMode::Behind {
                     return Err("Penjaga toko sedang tidak di tempat!".to_string());
                 }
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let pi = self.pidx(pid)?;
                 let d = kind.def();
                 if d.sell <= 0 {
@@ -384,7 +471,7 @@ impl World {
                 }
             }
             Cmd::Deposit(kind, qty) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let pi = self.pidx(pid)?;
                 let qty = qty.min(self.players[pi].inv.free_qty(kind));
                 if qty == 0 {
@@ -398,7 +485,7 @@ impl World {
                 Ok(format!("Disimpan: {} x{}", kind.def().name, qty))
             }
             Cmd::Withdraw(kind, qty) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let pi = self.pidx(pid)?;
                 let qty = qty.min(stack_count(&self.company.ship.storage, kind));
                 if qty == 0 {
@@ -414,11 +501,11 @@ impl World {
                 Ok(format!("Diambil: {} x{}", kind.def().name, qty))
             }
             Cmd::StartJob(recipe) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 processing::start(&mut self.company.ship, &mut self.company.credits, &mut self.company.jobs, recipe, pid)
             }
             Cmd::Upgrade(kind) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let lv = self.company.ship.upgrades.level(kind);
                 if lv >= MAX_LEVEL {
                     return Err("Sudah level maksimum".to_string());
@@ -433,7 +520,8 @@ impl World {
                 Ok(format!("{} naik ke level {}", kind.name(), lv + 1))
             }
             Cmd::Travel(p) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
+                self.crew_aboard()?;
                 if self.company.ship.travel.is_some() {
                     return Err("Pesawat sedang dalam perjalanan".to_string());
                 }
@@ -443,13 +531,16 @@ impl World {
                 if self.company.ship.energy < TRAVEL_ENERGY {
                     return Err("Energi pesawat kurang".to_string());
                 }
+                if self.location != Location::Ship {
+                    self.liftoff();
+                }
                 self.company.ship.energy -= TRAVEL_ENERGY;
                 self.company.ship.travel = Some(Travel { to: p, progress: 0.0 });
                 self.note(None, format!("Pesawat berangkat menuju {}...", p.def().name));
                 Ok(String::new())
             }
             Cmd::Unlock(p) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 if self.company.unlocked.contains(&p) {
                     return Err("Planet sudah terbuka".to_string());
                 }
@@ -464,17 +555,16 @@ impl World {
                 Ok(format!("{} terbuka!", p.def().name))
             }
             Cmd::Liftoff => {
-                let p = self.planet()?;
-                let pi = self.pidx(pid)?;
-                if self.players[pi].pos.dist(p.map().spawn) > 3.5 {
-                    return Err("Dekati ramp pesawat dulu".to_string());
-                }
+                self.planet()?;
+                self.need_ship(pid)?;
+                self.crew_aboard()?;
                 self.liftoff();
                 self.note(None, "Lepas landas: kembali ke pesawat");
                 Ok(String::new())
             }
             Cmd::Pickup(id) => {
                 self.planet()?;
+                self.need_outside(pid)?;
                 let pi = self.pidx(pid)?;
                 let gi = self.ground.iter().position(|g| g.id == id).ok_or_else(|| "Barang sudah tidak ada".to_string())?;
                 let item = self.ground[gi].clone();
@@ -495,7 +585,7 @@ impl World {
                 Ok(format!("Mengambil {} x{}", item.kind.def().name, item.qty))
             }
             Cmd::Attack => {
-                if self.location == Location::Ship {
+                if self.in_ship(pid) {
                     return self.attack_shopkeeper(pid);
                 }
                 self.planet()?;
@@ -549,6 +639,7 @@ impl World {
             }
             Cmd::Rescue => {
                 self.planet()?;
+                self.need_outside(pid)?;
                 let pi = self.pidx(pid)?;
                 if !self.players[pi].alive {
                     return Err("Kamu pingsan".to_string());
@@ -559,7 +650,7 @@ impl World {
                 let me_pos = self.players[pi].pos;
                 let mut best: Option<(usize, f32)> = None;
                 for (i, p) in self.players.iter().enumerate() {
-                    if p.id == pid || !p.alive || p.sink <= 0.02 {
+                    if p.id == pid || p.aboard || !p.alive || p.sink <= 0.02 {
                         continue;
                     }
                     let d = p.pos.dist(me_pos);
@@ -574,6 +665,7 @@ impl World {
             }
             Cmd::Grapple => {
                 self.planet()?;
+                self.need_outside(pid)?;
                 let pi = self.pidx(pid)?;
                 if !self.players[pi].alive {
                     return Err("Kamu pingsan".to_string());
@@ -655,12 +747,12 @@ impl World {
                 Ok(String::new())
             }
             Cmd::AcceptContract(id) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let now = self.time;
                 self.company.board.accept(id, now)
             }
             Cmd::Deliver(id) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let now = self.time;
                 let (msg, done) = self.company.board.deliver(id, &mut self.company.ship.storage, pid, now, &mut self.company.credits)?;
                 if done {
@@ -672,12 +764,12 @@ impl World {
                 }
             }
             Cmd::AcceptMission(id) => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let now = self.time;
                 self.company.missions.accept(id, now)
             }
             Cmd::Rest => {
-                self.need_ship()?;
+                self.need_ship(pid)?;
                 let pi = self.pidx(pid)?;
                 self.players[pi].health = 100.0;
                 self.players[pi].stamina = 100.0;
@@ -690,6 +782,7 @@ impl World {
         let map = p.map();
         let def = p.def();
         self.location = Location::Planet(p);
+        self.ship_pos = None;
         self.door_open = true;
         self.company.last_planet = p;
         self.aliens.clear();
@@ -747,8 +840,7 @@ impl World {
         }
         let ups = self.company.ship.upgrades.clone();
         for p_ in self.players.iter_mut() {
-            let off = 0.1 * (p_.id % 4) as f32;
-            p_.pos = V2::new(map.spawn.x + off, map.spawn.y);
+            p_.aboard = true;
             p_.alive = true;
             p_.respawn = 0.0;
             if p_.health <= 0.0 {
@@ -757,17 +849,22 @@ impl World {
             p_.oxygen = effects(&p_.inv, &ups).oxygen_max;
         }
         self.mission_event(MissionEvent::Visited(p));
-        self.note(None, format!("Mendarat di {}. Hati-hati.", def.name));
+        self.note(None, format!("Mendarat di {}. Keluar lewat pintu pesawat.", def.name));
     }
 
     pub fn liftoff(&mut self) {
         self.location = Location::Ship;
+        self.ship_pos = None;
+        self.drive = (0.0, 0.0, 0.0);
         self.door_open = false;
         self.aliens.clear();
         self.ground.clear();
         for p in self.players.iter_mut() {
-            let off = 0.25 * (p.id % 4) as f32;
-            p.pos = V2::new(SHIP_SPAWN.x + off, SHIP_SPAWN.y);
+            if !p.aboard {
+                let off = 0.25 * (p.id % 4) as f32;
+                p.pos = V2::new(SHIP_SPAWN.x + off, SHIP_SPAWN.y);
+            }
+            p.aboard = false;
             p.alive = true;
             p.respawn = 0.0;
             if p.health <= 0.0 {
@@ -782,8 +879,29 @@ impl World {
             return;
         }
         self.time += dt as f64 * TIME_SCALE;
+        if let (Some(pos), true) = (self.ship_pos, self.drive.2 > 0.0) {
+            let (gas, turn, left) = self.drive;
+            self.ship_heading += turn * 1.4 * dt;
+            let next = pos + V2::from_angle(self.ship_heading) * (gas * 3.5 * dt);
+            let (cx, cy) = (next.x.floor() as i32, next.y.floor() as i32);
+            // jejak 3x3 ditambah ruang tangga di sisi +x harus kosong
+            let clear = (-1..=2).all(|dx| (-1..=1).all(|dy| matches!(map.cell(cx + dx, cy + dy), 0 | 5 | 6) && map.elev_at(V2::new((cx + dx) as f32, (cy + dy) as f32)) == 0.0));
+            if clear {
+                self.ship_pos = Some(next);
+            }
+            self.drive.2 = left - dt;
+            if self.drive.2 <= 0.0 {
+                // parkir tepat di tengah sel agar tangga pas
+                if let Some(p) = self.ship_pos.as_mut() {
+                    *p = V2::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
+                }
+            }
+        }
         if self.location == Location::Ship {
             self.shop_step(dt, map);
+        } else if self.players.iter().any(|p| p.aboard) {
+            let inside = crate::planets::ship_map();
+            self.shop_step(dt, &inside);
         }
         // semua planet selalu terbuka (save lama ikut terbuka)
         if self.company.unlocked.len() < ALL_PLANETS.len() {
@@ -831,7 +949,7 @@ impl World {
             Location::Ship => SHIP_SPAWN,
         };
         let ups = self.company.ship.upgrades.clone();
-        let positions: Vec<(u32, V2)> = self.players.iter().map(|p| (p.id, p.pos)).collect();
+        let positions: Vec<(u32, V2)> = self.players.iter().filter(|p| !p.aboard).map(|p| (p.id, p.pos)).collect();
         let mut deaths: Vec<u32> = Vec::new();
         for p in self.players.iter_mut() {
             p.init_slots();
@@ -844,11 +962,11 @@ impl World {
                     p.alive = true;
                     p.health = 60.0;
                     p.oxygen = fx.oxygen_max;
-                    p.pos = spawn;
+                    p.pos = if p.aboard { SHIP_SPAWN } else { spawn };
                 }
                 continue;
             }
-            match &def {
+            match def.as_ref().filter(|_| !p.aboard) {
                 Some(d) => {
                     p.oxygen -= d.oxygen_drain * dt * if p.sprinting { 1.6 } else { 1.0 };
                     if p.oxygen <= 0.0 {
@@ -863,7 +981,7 @@ impl World {
                     p.oxygen = (p.oxygen + 30.0 * dt).min(fx.oxygen_max);
                 }
             }
-            if def.is_some() {
+            if def.is_some() && !p.aboard {
                 let (cx, cy) = (p.pos.x.floor() as i32, p.pos.y.floor() as i32);
                 // rawa limbah: damage kecil; makin ke tengah makin terhisap
                 if map.sludge(cx, cy) {
@@ -950,7 +1068,7 @@ impl World {
         // alien
         if let Location::Planet(_) = self.location {
             let targets: Vec<ai::Target> =
-                self.players.iter().filter(|p| p.alive).map(|p| ai::Target { id: p.id, pos: p.pos, noisy: p.sprinting }).collect();
+                self.players.iter().filter(|p| p.alive && !p.aboard).map(|p| ai::Target { id: p.id, pos: p.pos, noisy: p.sprinting }).collect();
             let mut hits: Vec<ai::Hit> = Vec::new();
             for a in self.aliens.iter_mut() {
                 ai::update(a, dt, &targets, map, &mut self.rng, &mut hits);
@@ -1028,6 +1146,28 @@ mod tests {
     }
 
     #[test]
+    fn crew_can_stay_aboard_while_others_explore() {
+        let (mut w, a) = game();
+        let b = w.add_player("Dua");
+        w.land(PlanetId::Mars);
+        assert!(w.in_ship(a) && w.in_ship(b));
+        let door = crate::planets::ship_map().stations.iter().find(|s| s.0 == 'P').unwrap().1;
+        w.player_mut(b).unwrap().pos = door;
+        assert!(w.apply(b, Cmd::Disembark).is_ok());
+        assert!(!w.in_ship(b) && w.in_ship(a));
+        // penjaga tidak bisa meninggalkan kru
+        assert!(w.apply(a, Cmd::Liftoff).is_err());
+        assert!(w.apply(a, Cmd::Travel(PlanetId::Venus)).is_err());
+        let map = PlanetId::Mars.map();
+        let (cx, cz) = crate::engine::renderer::lander_center(&map).unwrap();
+        w.player_mut(b).unwrap().pos = V2::new(cx + 1.4, cz);
+        assert!(w.apply(b, Cmd::Board).is_ok());
+        assert!(w.in_ship(b));
+        assert!(w.apply(a, Cmd::Travel(PlanetId::Venus)).is_ok());
+        assert_eq!(w.location, Location::Ship);
+    }
+
+    #[test]
     fn all_planets_open_from_start() {
         let (mut w, id) = game();
         assert!(w.apply(id, Cmd::Travel(PlanetId::Uranus)).is_ok());
@@ -1055,7 +1195,7 @@ impl World {
             None => fist().cd,
         };
         self.players[pi].atk_cd = cd;
-        let map = self.location_map();
+        let map = crate::planets::ship_map();
         let home = match Self::shop_home(&map) {
             Some(h) => h,
             None => return Ok(String::new()),
@@ -1093,7 +1233,8 @@ impl World {
             None => return,
         };
         let mut sh = self.shop.clone();
-        let alive: Vec<(usize, u32, V2, f32, bool)> = self.players.iter().enumerate().filter(|(_, p)| p.alive).map(|(i, p)| (i, p.id, p.pos, p.angle, p.flashlight)).collect();
+        let flying = self.location == Location::Ship;
+        let alive: Vec<(usize, u32, V2, f32, bool)> = self.players.iter().enumerate().filter(|(_, p)| p.alive && (flying || p.aboard)).map(|(i, p)| (i, p.id, p.pos, p.angle, p.flashlight)).collect();
         sh.slam_cd = (sh.slam_cd - dt).max(0.0);
         sh.hit_cd = (sh.hit_cd - dt).max(0.0);
         sh.hits = (sh.hits - 0.06 * dt).max(0.0);
@@ -1200,7 +1341,21 @@ impl World {
     pub fn location_map(&self) -> Map {
         match self.location {
             Location::Ship => crate::planets::ship_map(),
-            Location::Planet(p) => p.map(),
+            Location::Planet(p) => {
+                let mut m = p.map();
+                if let Some(s) = self.ship_pos {
+                    for c in m.cells.iter_mut().filter(|c| **c == 5) {
+                        *c = 0;
+                    }
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let i = (s.y as i32 + dy) as usize * m.w + (s.x as i32 + dx) as usize;
+                            m.cells[i] = 5;
+                        }
+                    }
+                }
+                m
+            }
         }
     }
 }

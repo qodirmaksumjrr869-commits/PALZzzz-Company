@@ -1,7 +1,7 @@
 use super::equipment::Effects;
 use super::PlayerData;
 use crate::common::V2;
-use crate::engine::collision::move_circle;
+use crate::engine::lander;
 use crate::planets::Map;
 
 pub const WALK: f32 = 3.0;
@@ -9,7 +9,7 @@ pub const RUN: f32 = 5.2;
 
 /// `mv.x` = geser kanan, `mv.y` = maju. `look` = perubahan sudut (radian).
 /// Mengembalikan true bila pemain bergerak (untuk suara langkah).
-pub fn apply(p: &mut PlayerData, map: &Map, mv: V2, look: f32, sprint: bool, dt: f32, _fx: &Effects) -> bool {
+pub fn apply(p: &mut PlayerData, map: &Map, mv: V2, look: f32, sprint: bool, dt: f32, _fx: &Effects, ramp: bool) -> bool {
     p.angle += look;
     let dir = V2::from_angle(p.angle);
     let right = V2::new(-dir.y, dir.x);
@@ -32,6 +32,6 @@ pub fn apply(p: &mut PlayerData, map: &Map, mv: V2, look: f32, sprint: bool, dt:
         speed *= 0.65;
     }
     speed *= 1.0 - 0.85 * p.sink.clamp(0.0, 1.0);
-    p.pos = move_circle(map, p.pos, d * (speed * dt), 0.22);
+    p.pos = lander::walk(map, p.pos, d * (speed * dt), 0.22, ramp);
     moving
 }

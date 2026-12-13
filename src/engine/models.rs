@@ -314,6 +314,8 @@ pub struct StationFx {
     pub shop_look: [f32; 2],
     /// jenis alien penjaga toko (0..4)
     pub shop_variant: u8,
+    /// 0..1 bukaan pintu keluar pesawat
+    pub door: f32,
 }
 
 pub fn build_station(c: char, t: f32, b: &mut Builder) {
@@ -325,6 +327,15 @@ pub fn build_station_fx(c: char, t: f32, fx: &StationFx, b: &mut Builder) {
     let dark = mat([52, 52, 56], T_METAL);
     let wood = mat([128, 86, 52], T_WOOD);
     match c {
+        'P' => {
+            // pintu keluar: kusen, daun pintu geser, lampu status
+            let open = (fx.door * 2.0).clamp(0.0, 1.0);
+            b.bx([0.0, 0.9, -0.14], [0.5, 0.9, 0.04], dark);
+            b.bx([0.0, 0.86, -0.09], [0.38, 0.8, 0.012], glow([255, 190, 90]));
+            b.bx([-0.76 * open, 0.86, -0.06], [0.38, 0.8, 0.02], steel);
+            b.bx([-0.76 * open, 1.2, -0.035], [0.14, 0.1, 0.006], glow([150, 215, 255]));
+            b.bx([0.0, 1.82, -0.07], [0.42, 0.05, 0.03], glow(if open > 0.5 { [70, 255, 110] } else { [255, 70, 60] }));
+        }
         'C' => {
             // konsol kokpit, dua layar, tuas, dan kursi
             b.bx([0.0, 0.24, -0.1], [0.8, 0.24, 0.2], steel);

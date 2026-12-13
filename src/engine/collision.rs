@@ -10,15 +10,21 @@ pub fn blocked(map: &Map, p: V2, r: f32) -> bool {
     false
 }
 
+/// Terhalang dinding, atau beda tinggi terlalu besar (hanya tangga yang bisa dinaiki).
+pub fn stuck(map: &Map, from: V2, to: V2, r: f32) -> bool {
+    let base = map.elev_at(from);
+    blocked(map, to, r) || [(-r, -r), (r, -r), (-r, r), (r, r)].iter().any(|(dx, dy)| (map.elev_at(V2::new(to.x + dx, to.y + dy)) - base).abs() > 0.35)
+}
+
 /// Gerakkan lingkaran dengan tabrakan per sumbu (bisa "meluncur" di dinding).
 pub fn move_circle(map: &Map, pos: V2, delta: V2, r: f32) -> V2 {
     let mut p = pos;
     let nx = V2::new(p.x + delta.x, p.y);
-    if !blocked(map, nx, r) {
+    if !stuck(map, p, nx, r) {
         p = nx;
     }
     let ny = V2::new(p.x, p.y + delta.y);
-    if !blocked(map, ny, r) {
+    if !stuck(map, p, ny, r) {
         p = ny;
     }
     p

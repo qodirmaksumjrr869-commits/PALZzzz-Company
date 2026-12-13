@@ -85,14 +85,14 @@ impl Client {
         self.input_timer -= dt;
         if self.input_timer <= 0.0 && self.status == Conn::Connected {
             self.input_timer = 1.0 / 15.0;
-            self.net.send(self.server, &Msg::Input { pos: p.pos, angle: p.angle, flashlight: p.flashlight, sprint: p.sprinting });
+            self.net.send(self.server, &Msg::Input { pos: p.pos, angle: p.angle, flashlight: p.flashlight, sprint: p.sprinting, aboard: p.aboard });
         }
     }
 
     /// Kirim posisi/arah sekarang juga (tanpa menunggu timer), mis. sebelum menyerang.
     pub fn send_input_now(&self, p: &PlayerData) {
         if self.status == Conn::Connected {
-            self.net.send(self.server, &Msg::Input { pos: p.pos, angle: p.angle, flashlight: p.flashlight, sprint: p.sprinting });
+            self.net.send(self.server, &Msg::Input { pos: p.pos, angle: p.angle, flashlight: p.flashlight, sprint: p.sprinting, aboard: p.aboard });
         }
     }
 
@@ -115,11 +115,14 @@ pub fn apply_state(world: &mut World, s: StateSnap, my_id: Option<u32>) {
     world.aliens = s.aliens;
     world.ground = s.ground;
     world.door_open = s.door_open;
+    world.ship_pos = s.ship_pos;
+    world.ship_heading = s.ship_heading;
     world.shop = s.shop;
     world.players = s.players;
     if let Some(old) = old_me {
         if !loc_changed {
-            if let Some(p) = world.players.iter_mut().find(|p| p.id == old.id) {
+            // pindah masuk/keluar pesawat: posisi dari host yang berlaku
+            if let Some(p) = world.players.iter_mut().find(|p| p.id == old.id && p.aboard == old.aboard) {
                 if p.pulled_by.is_none() && p.grapple.is_none() {
                     p.pos = old.pos;
                 }

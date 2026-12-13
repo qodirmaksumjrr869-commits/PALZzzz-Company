@@ -57,3 +57,16 @@ Tidak ada server relay online bawaan; untuk internet, forward port UDP 47777 ata
 - Penjaga toko: bola mata yang mengikuti pemain, marah bila disorot senter terus / senter dinyala-matikan berulang (menggebrak meja), mengejar bila dipukul (damage ringan), kecapekan lalu kembali, dan mengundurkan diri bila dipukul berulang kali lalu diganti alien lain (5 jenis).
 - Tuas kokpit bergerak (didorong saat terbang/mendarat, ditarik saat selesai).
 - Pesawat pendarat dibuat ulang ala stasiun luar angkasa: modul samping + panel surya, jendela menyala, mesin 3 nozzle, antena radar berputar, pintu geser, tangga turun-naik, dan tombol pintu yang bisa ditekan (animasi tombol menjorok). Pintu terbuka otomatis saat mendarat.
+
+## Pembaruan v0.6
+- Tangga pesawat bisa diinjak: jalan naik sampai pintu untuk masuk ke pesawat yang sedang mendarat.
+- Turun lewat pintu di dalam pesawat (dinding kiri). Pintu dibuka/ditutup dari tombol luar, pintu dalam, atau Cockpit.
+- Tiap pemain punya lokasi sendiri: sebagian berjaga di pesawat, sebagian menjelajah.
+- Cockpit punya tab Radar (peta planet, posisi kru, alien, barang) saat mendarat.
+- Lepas landas dan pindah planet hanya bisa bila semua kru sudah di dalam.
+- Protokol multiplayer versi 2: semua pemain harus memakai APK yang sama.
+
+## Pembaruan v0.7
+- Peta 140x128 dengan empat menara bertangga (lantai atas berisi loot).
+- Cockpit > Navigasi: Kamera luar, dan Setir (mode roda dengan suspensi dan jejak ban).
+- Protokol multiplayer versi 3.

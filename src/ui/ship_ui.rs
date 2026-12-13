@@ -1,11 +1,14 @@
 //! Panel terminal di dalam pesawat: cockpit, storage, pengolahan, misi/kontrak, upgrade, istirahat.
 use crate::ui::text::{draw_text};
 use super::*;
+use crate::aliens::AiState;
+use crate::common::V2;
+use crate::engine::renderer::lander_center;
 use crate::common::{clip, dur_text, fmt_cr};
 use crate::economy::contracts::Status;
 use crate::economy::inventory::{stack_count, Category, ALL_ITEMS};
 use crate::missions::mission::MStatus;
-use crate::planets::ALL_PLANETS;
+use crate::planets::{Location, PlanetId, ALL_PLANETS};
 use crate::spaceship::upgrades::{ALL_UPGRADES, MAX_LEVEL};
 use crate::world::{Cmd, World, TRAVEL_ENERGY};
 
@@ -24,7 +27,27 @@ pub fn cockpit(ps: &mut PanelState, w: &World, tap: Option<Vec2>) -> PanelOut {
     );
     let crew: Vec<String> = w.players.iter().map(|p| format!("{} {:.0}HP{}", p.name, p.health, if p.connected { "" } else { " (putus)" })).collect();
     draw_text(&clip(&format!("Kru: {}", crew.join(", ")), 100), area.x, area.y + 28.0 * k, 13.0 * k, c_dim());
-    let area2 = Rect::new(area.x, area.y + 36.0 * k, area.w, area.h - 36.0 * k);
+    let mut area2 = Rect::new(area.x, area.y + 36.0 * k, area.w, area.h - 36.0 * k);
+    if let Location::Planet(here) = w.location {
+        area2 = tabs(area2, &["Radar", "Navigasi"], &mut ps.tab, tap);
+        if ps.tab == 0 {
+            radar(area2, w, here, tap, &mut out);
+            return out;
+        }
+        let bh = 26.0 * k;
+        if button(Rect::new(area2.x, area2.y, 220.0 * k, bh), "Lepas landas ke orbit", tap, true) {
+            out.cmds.push(Cmd::Liftoff);
+        }
+        if button(Rect::new(area2.x + 228.0 * k, area2.y, 140.0 * k, bh), "Kamera luar", tap, true) {
+            out.view = 1;
+            out.close = true;
+        }
+        if button(Rect::new(area2.x + 376.0 * k, area2.y, 140.0 * k, bh), "Setir (roda)", tap, true) {
+            out.view = 2;
+            out.close = true;
+        }
+        area2 = Rect::new(area2.x, area2.y + bh + 6.0 * k, area2.w, area2.h - bh - 6.0 * k);
+    }
     if let Some(t) = &ship.travel {
         text_c(&format!("Dalam perjalanan ke {} ... {}%", t.to.def().name, (t.progress * 100.0) as i32), area2.x + area2.w * 0.5, area2.y + area2.h * 0.4, 20.0 * k, c_accent());
         bar(area2.x + area2.w * 0.2, area2.y + area2.h * 0.5, area2.w * 0.6, 12.0 * k, t.progress, c_accent());
@@ -48,6 +71,75 @@ pub fn cockpit(ps: &mut PanelState, w: &World, tap: Option<Vec2>) -> PanelOut {
         out.cmds.push(cmds[i].clone());
     }
     out
+}
+
+/// Radar jaga: seluruh peta planet dari atas, kru, alien, barang, dan kontrol pintu.
+fn radar(area: Rect, w: &World, planet: PlanetId, tap: Option<Vec2>, out: &mut PanelOut) {
+    let k = u();
+    let _ = planet;
+    let map = w.location_map();
+    let cell = (area.w * 0.62 / map.w as f32).min(area.h / map.h as f32);
+    let (mw, mh) = (map.w as f32 * cell, map.h as f32 * cell);
+    let pt = |p: V2| (area.x + p.x * cell, area.y + p.y * cell);
+    draw_rectangle(area.x, area.y, mw, mh, Color::new(0.0, 0.10, 0.06, 0.95));
+    for y in 0..map.h {
+        for x in 0..map.w {
+            if map.solid(x as i32, y as i32) {
+                draw_rectangle(area.x + x as f32 * cell, area.y + y as f32 * cell, cell, cell, Color::new(0.2, 1.0, 0.5, 0.22));
+            }
+        }
+    }
+    let ship = lander_center(&map).map_or(map.spawn, |(x, z)| V2::new(x, z));
+    let (sx, sy) = pt(ship);
+    // sapuan berputar dari pesawat, dipotong di tepi peta
+    let a = (get_time() as f32 / 4.0).fract() * std::f32::consts::TAU;
+    let (s, c) = a.sin_cos();
+    let reach_x = if s > 0.001 { (area.x + mw - sx) / s } else if s < -0.001 { (area.x - sx) / s } else { f32::MAX };
+    let reach_y = if c > 0.001 { (sy - area.y) / c } else if c < -0.001 { (sy - area.y - mh) / c } else { f32::MAX };
+    let len = reach_x.min(reach_y);
+    draw_line(sx, sy, sx + s * len, sy - c * len, 2.0, Color::new(0.65, 1.0, 0.75, 0.8));
+    draw_rectangle(sx - 1.5 * cell, sy - 1.5 * cell, 3.0 * cell, 3.0 * cell, c_accent());
+    for g in &w.ground {
+        let (x, y) = pt(g.pos);
+        draw_circle(x, y, cell * 0.4, Color::new(1.0, 0.9, 0.2, 0.9));
+    }
+    let threats: Vec<V2> = w.aliens.iter().filter(|a| a.state != AiState::Dead && !a.hidden).map(|a| a.pos).collect();
+    for p in &threats {
+        let (x, y) = pt(*p);
+        draw_circle(x, y, cell * 0.8, Color::new(1.0, 0.25, 0.2, 1.0));
+    }
+    for p in w.players.iter().filter(|p| !p.aboard) {
+        let (x, y) = pt(p.pos);
+        draw_circle(x, y, cell * 0.8, Color::new(0.3, 0.9, 1.0, 1.0));
+        text_c(&clip(&p.name, 10), x, y - cell * 1.8, 10.0 * k, Color::new(0.3, 0.9, 1.0, 1.0));
+    }
+    draw_rectangle_lines(area.x, area.y, mw, mh, 2.0, Color::new(0.2, 1.0, 0.5, 0.9));
+
+    let x = area.x + mw + 10.0 * k;
+    let mut y = area.y + 12.0 * k;
+    for p in &w.players {
+        draw_text(&clip(&p.name, 16), x, y, 13.0 * k, WHITE);
+        y += 14.0 * k;
+        let (line, col) = if p.aboard {
+            ("di pesawat".to_string(), c_dim())
+        } else {
+            let near = threats.iter().map(|t| t.dist(p.pos)).fold(f32::MAX, f32::min);
+            let info = format!("HP {:.0} O2 {:.0} | {:.0} m", p.health, p.oxygen, p.pos.dist(ship));
+            if !p.alive {
+                ("PINGSAN".to_string(), c_warn())
+            } else if near < 9.0 {
+                (format!("{} | ALIEN {:.0} m", info, near), c_warn())
+            } else {
+                (info, Color::new(0.6, 1.0, 0.7, 1.0))
+            }
+        };
+        draw_text(&line, x, y, 11.0 * k, col);
+        y += 18.0 * k;
+    }
+    let label = if w.door_open { "Tutup pintu" } else { "Buka pintu" };
+    if button(Rect::new(x, area.y + area.h - 30.0 * k, (area.x + area.w - x).min(150.0 * k), 28.0 * k), label, tap, true) {
+        out.cmds.push(Cmd::Door);
+    }
 }
 
 pub fn storage(ps: &mut PanelState, w: &World, me: u32, tap: Option<Vec2>) -> PanelOut {

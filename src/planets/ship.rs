@@ -1,6 +1,6 @@
 //! Interior pesawat. Huruf = stasiun interaktif:
 //! C cockpit, G storage, F food processing, B laboratory, K marketplace,
-//! M mission terminal, E equipment room, U upgrade station, R rest area.
+//! M mission terminal, E equipment room, U upgrade station, R rest area, P pintu keluar.
 //! Dinding: # logam, % pipa, = peti kargo, & jendela antariksa.
 use crate::engine::lighting::Atmosphere;
 
@@ -10,7 +10,7 @@ pub const MAP: &str = r"
 #......................#
 #....==..........==....#
 #......................&
-#.....................C&
+#P....................C&
 #......................&
 #....==..........==....#
 #......................&
@@ -41,6 +41,7 @@ pub fn station_name(c: char) -> &'static str {
         'E' => "EQUIPMENT ROOM",
         'U' => "UPGRADE STATION",
         'R' => "REST AREA",
+        'P' => "PINTU PESAWAT",
         _ => "",
     }
 }
