@@ -86,6 +86,7 @@ pub struct PlanetDef {
     pub map: &'static str,
 }
 
+#[derive(Clone)]
 pub struct Map {
     pub w: usize,
     pub h: usize,
@@ -215,6 +216,7 @@ impl Map {
             self.minerals.push(p + V2::new(0.0, 1.0));
         }
         self.districts(seed, &mut cells, &mut roof);
+        self.seal_pockets(w, &mut cells);
         self.w = w;
         self.h = h;
         self.cells = cells.into();
@@ -235,6 +237,32 @@ impl Map {
         }
         self.pad = if n > 0.0 { Some((sx / n, sz / n)) } else { None };
         self.key = key ^ ((self.w as u64) << 32);
+    }
+
+    /// Celah yang terkurung batu ditutup, agar tidak ada barang/alien yang tak bisa dicapai.
+    fn seal_pockets(&mut self, w: usize, cells: &mut [u8]) {
+        let mut seen = vec![false; cells.len()];
+        let start = self.spawn.y as usize * w + self.spawn.x as usize;
+        seen[start] = true;
+        let mut stack = vec![start];
+        // tepi peta selalu dinding, jadi tetangga tidak pernah keluar batas
+        while let Some(i) = stack.pop() {
+            for n in [i - 1, i + 1, i - w, i + w] {
+                if !seen[n] && (cells[n] == 0 || cells[n] == 6) {
+                    seen[n] = true;
+                    stack.push(n);
+                }
+            }
+        }
+        for (i, c) in cells.iter_mut().enumerate() {
+            if !seen[i] && (*c == 0 || *c == 6) {
+                *c = 1;
+            }
+        }
+        let open = |p: &V2| seen[p.y as usize * w + p.x as usize];
+        self.loot.retain(|p| open(p));
+        self.minerals.retain(|p| open(p));
+        self.aliens.retain(|p| open(p));
     }
 
     /// Kawasan per petak 32x32: gedung berongga, bangkai pesawat, bangunan khas planet, gudang, batu.
