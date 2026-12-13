@@ -88,7 +88,6 @@ pub struct Company {
     pub last_planet: PlanetId,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
 /// Perilaku penjaga toko (Marketplace).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShopMode {
@@ -126,6 +125,7 @@ impl Default for Shopkeeper {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World {
     pub started: bool,
     pub lobby_id: u32,
