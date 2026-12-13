@@ -120,13 +120,17 @@ impl Server {
         self.state_timer -= dt;
         if self.state_timer <= 0.0 && !self.clients.is_empty() {
             self.state_timer = 0.1;
+            // peta besar: kirim hanya yang dekat pemain/pesawat agar paket tetap kecil
+            let mut focus: Vec<crate::common::V2> = world.players.iter().filter(|p| !p.aboard).map(|p| p.pos).collect();
+            focus.extend(crate::engine::renderer::lander_center(&world.location_map()).map(|c| crate::common::V2::new(c.0, c.1)));
+            let near = |q: crate::common::V2| focus.iter().any(|f| f.dist(q) < 48.0);
             let snap = StateSnap {
                 started: world.started,
                 time: world.time,
                 location: world.location,
                 players: world.players.clone(),
-                aliens: world.aliens.clone(),
-                ground: world.ground.clone(),
+                aliens: world.aliens.iter().filter(|a| near(a.pos)).cloned().collect(),
+                ground: world.ground.iter().filter(|g| near(g.pos)).cloned().collect(),
                 door_open: world.door_open,
                 ship_pos: world.ship_pos,
                 ship_heading: world.ship_heading,

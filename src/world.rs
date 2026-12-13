@@ -307,7 +307,9 @@ impl World {
     pub fn apply(&mut self, pid: u32, cmd: Cmd) -> Result<String, String> {
         match cmd {
             Cmd::Door => {
-                let map = self.planet()?.map();
+                self.planet()?;
+                // peta dengan posisi & arah pesawat saat ini
+                let map = self.location_map();
                 if self.door_open && self.players.iter().any(|p| !p.aboard && crate::engine::lander::on_ladder(&map, p.pos)) {
                     return Err("Masih ada kru di tangga".to_string());
                 }
@@ -326,7 +328,9 @@ impl World {
                 Ok(String::new())
             }
             Cmd::Board => {
-                let map = self.planet()?.map();
+                self.planet()?;
+                // peta dengan posisi & arah pesawat saat ini
+                let map = self.location_map();
                 let pi = self.pidx(pid)?;
                 let p = &mut self.players[pi];
                 if !self.door_open || p.aboard || !p.alive || !crate::engine::lander::near_door(&map, p.pos) {
@@ -341,7 +345,9 @@ impl World {
                 Ok("Masuk ke pesawat. Pantau kru lewat radar di Cockpit.".to_string())
             }
             Cmd::Disembark => {
-                let map = self.planet()?.map();
+                self.planet()?;
+                // peta dengan posisi & arah pesawat saat ini
+                let map = self.location_map();
                 if !self.door_open {
                     return Err("Buka pintu dulu".to_string());
                 }
@@ -353,7 +359,7 @@ impl World {
                 }
                 p.aboard = false;
                 p.pos = crate::engine::lander::exit_pos(&map);
-                p.angle = 0.0;
+                p.angle = map.ship.map_or(0.0, |s| s.2);
                 Ok(String::new())
             }
             Cmd::Buy(kind, qty) => {
@@ -783,6 +789,7 @@ impl World {
         let def = p.def();
         self.location = Location::Planet(p);
         self.ship_pos = None;
+        self.ship_heading = 0.0;
         self.door_open = true;
         self.company.last_planet = p;
         self.aliens.clear();
@@ -801,7 +808,7 @@ impl World {
                 }
             }
             if class == AlienClass::Rare {
-                if rares >= 2 {
+                if rares >= 8 {
                     fallback = true;
                 } else {
                     rares += 1;
@@ -855,6 +862,7 @@ impl World {
     pub fn liftoff(&mut self) {
         self.location = Location::Ship;
         self.ship_pos = None;
+        self.ship_heading = 0.0;
         self.drive = (0.0, 0.0, 0.0);
         self.door_open = false;
         self.aliens.clear();
@@ -881,21 +889,25 @@ impl World {
         self.time += dt as f64 * TIME_SCALE;
         if let (Some(pos), true) = (self.ship_pos, self.drive.2 > 0.0) {
             let (gas, turn, left) = self.drive;
-            self.ship_heading += turn * 1.4 * dt;
-            let next = pos + V2::from_angle(self.ship_heading) * (gas * 3.5 * dt);
-            let (cx, cy) = (next.x.floor() as i32, next.y.floor() as i32);
-            // jejak 3x3 ditambah ruang tangga di sisi +x harus kosong
-            let clear = (-1..=2).all(|dx| (-1..=1).all(|dy| matches!(map.cell(cx + dx, cy + dy), 0 | 5 | 6) && map.elev_at(V2::new((cx + dx) as f32, (cy + dy) as f32)) == 0.0));
-            if clear {
+            let heading = self.ship_heading + turn * 1.4 * dt;
+            let next = pos + V2::from_angle(heading) * (gas * 3.5 * dt);
+            // badan + ruang tangga di depan pintu harus kosong, mengikuti arah pesawat
+            let clear = |c: V2, h: f32| {
+                let (fwd, side) = (V2::from_angle(h), V2::from_angle(h + std::f32::consts::FRAC_PI_2));
+                [-1.45f32, -0.5, 0.5, 1.45, 2.4].iter().all(|a| {
+                    [-1.45f32, -0.5, 0.5, 1.45].iter().all(|b| {
+                        let q = c + fwd * *a + side * *b;
+                        matches!(map.cell(q.x.floor() as i32, q.y.floor() as i32), 0 | 5 | 6) && map.elev_at(q) == 0.0
+                    })
+                })
+            };
+            // bila posisi sekarang sudah mepet, tetap boleh bergerak agar tidak macet
+            if clear(next, heading) || !clear(pos, self.ship_heading) {
                 self.ship_pos = Some(next);
+                self.ship_heading = heading;
             }
+            // posisi & arah dibiarkan persis seperti saat berhenti
             self.drive.2 = left - dt;
-            if self.drive.2 <= 0.0 {
-                // parkir tepat di tengah sel agar tangga pas
-                if let Some(p) = self.ship_pos.as_mut() {
-                    *p = V2::new(p.x.floor() + 0.5, p.y.floor() + 0.5);
-                }
-            }
         }
         if self.location == Location::Ship {
             self.shop_step(dt, map);
@@ -1344,15 +1356,7 @@ impl World {
             Location::Planet(p) => {
                 let mut m = p.map();
                 if let Some(s) = self.ship_pos {
-                    for c in m.cells.iter_mut().filter(|c| **c == 5) {
-                        *c = 0;
-                    }
-                    for dy in -1..=1 {
-                        for dx in -1..=1 {
-                            let i = (s.y as i32 + dy) as usize * m.w + (s.x as i32 + dx) as usize;
-                            m.cells[i] = 5;
-                        }
-                    }
+                    m.ship = Some((s.x, s.y, self.ship_heading));
                 }
                 m
             }

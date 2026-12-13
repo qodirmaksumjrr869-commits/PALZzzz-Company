@@ -42,10 +42,17 @@ impl PlanetId {
             PlanetId::Uranus => uranus::def(),
         }
     }
+    /// Peta 1000x1000 dibuat sekali lalu dipakai bersama (salinan murah).
     pub fn map(self) -> Map {
-        let mut m = Map::parse(self.def().map, false);
-        m.expand(self.index());
-        m
+        use std::sync::OnceLock;
+        static CACHE: [OnceLock<Map>; 6] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        CACHE[self.index()]
+            .get_or_init(|| {
+                let mut m = Map::parse(self.def().map, false);
+                m.expand(self.index());
+                m
+            })
+            .clone()
     }
     pub fn index(self) -> usize {
         self as usize
@@ -82,16 +89,23 @@ pub struct PlanetDef {
 pub struct Map {
     pub w: usize,
     pub h: usize,
-    pub cells: Vec<u8>,
+    pub cells: std::sync::Arc<Vec<u8>>,
     pub spawn: V2,
     pub loot: Vec<V2>,
     pub minerals: Vec<V2>,
     pub aliens: Vec<V2>,
     pub stations: Vec<(char, V2)>,
     /// tinggi pijakan per sel (anak tangga dan lantai atas)
-    pub elev: Vec<f32>,
-    pub roof: Vec<bool>,
+    pub elev: std::sync::Arc<Vec<f32>>,
+    pub roof: std::sync::Arc<Vec<bool>>,
+    /// titik tengah pesawat bawaan peta & sidik jari sel (dihitung sekali)
+    pub pad: Option<(f32, f32)>,
+    pub key: u64,
+    /// pose pesawat yang sudah dipindahkan: (x, z, arah)
+    pub ship: Option<(f32, f32, f32)>,
 }
+
+pub const SIZE: usize = 1000;
 
 impl Map {
     /// `ship = true`: huruf kapital = stasiun interaktif. Planet: S/L/M/A = spawn/loot/mineral/alien.
@@ -144,13 +158,15 @@ impl Map {
                 cells[y * w + x] = c;
             }
         }
-        Map { w, h, cells, spawn, loot, minerals, aliens, stations, elev: vec![0.0; w * h], roof: vec![false; w * h] }
+        let mut m = Map { w, h, cells: cells.into(), spawn, loot, minerals, aliens, stations, elev: vec![0.0; w * h].into(), roof: vec![false; w * h].into(), ship: None, pad: None, key: 0 };
+        m.finish();
+        m
     }
 
-    /// Perluas lapangan menjadi 140x128 dengan batu tersebar dan empat menara bertangga.
+    /// Perluas lapangan menjadi 1000x1000 dengan batu tersebar dan empat menara bertangga.
     fn expand(&mut self, seed: usize) {
         const TOWER: [&str; 7] = ["#########", "#.123456#", "#.#####7#", "#..#88888", "#..#88888", "#...#####", "###..####"];
-        let (ow, oh, w, h) = (self.w, self.h, 140usize, 128usize);
+        let (ow, oh, w, h) = (self.w, self.h, SIZE, SIZE);
         let mut cells = vec![0u8; w * h];
         for y in 0..h {
             for x in 0..w {
@@ -167,8 +183,8 @@ impl Map {
                 };
             }
         }
-        self.elev = vec![0.0; w * h];
-        self.roof = vec![false; w * h];
+        let mut elev = vec![0.0f32; w * h];
+        let mut roof = vec![false; w * h];
         for (tx, ty) in [(72usize, 18usize), (112, 46), (28, 82), (94, 98)] {
             for y in ty - 1..ty + 8 {
                 for x in tx - 1..tx + 10 {
@@ -183,8 +199,8 @@ impl Map {
                         cells[i] = 7;
                         continue;
                     }
-                    self.roof[i] = true;
-                    self.elev[i] = ch.to_digit(10).map_or(0.0, |n| n as f32 * 0.3);
+                    roof[i] = true;
+                    elev[i] = ch.to_digit(10).map_or(0.0, |n| n as f32 * 0.3);
                 }
             }
             let deck = |dx: f32, dy: f32| V2::new(tx as f32 + dx, ty as f32 + dy);
@@ -198,9 +214,135 @@ impl Map {
             self.loot.push(p + V2::new(1.0, 0.0));
             self.minerals.push(p + V2::new(0.0, 1.0));
         }
+        self.districts(seed, &mut cells, &mut roof);
         self.w = w;
         self.h = h;
-        self.cells = cells;
+        self.cells = cells.into();
+        self.elev = elev.into();
+        self.roof = roof.into();
+        self.finish();
+    }
+
+    fn finish(&mut self) {
+        let (mut sx, mut sz, mut n, mut key) = (0.0f32, 0.0f32, 0.0f32, 1469598103934665603u64);
+        for (i, c) in self.cells.iter().enumerate() {
+            if *c == 5 {
+                sx += (i % self.w) as f32 + 0.5;
+                sz += (i / self.w) as f32 + 0.5;
+                n += 1.0;
+            }
+            key = (key ^ if *c == 5 { 0 } else { *c } as u64).wrapping_mul(1099511628211);
+        }
+        self.pad = if n > 0.0 { Some((sx / n, sz / n)) } else { None };
+        self.key = key ^ ((self.w as u64) << 32);
+    }
+
+    /// Kawasan per petak 32x32: gedung berongga, bangkai pesawat, bangunan khas planet, gudang, batu.
+    /// Sel 7 = dinding gedung, 9 = bagian padat model, 10/11/12 = titik model (bangkai / khas planet).
+    fn districts(&mut self, seed: usize, cells: &mut [u8], roof: &mut [bool]) {
+        const LOT: usize = 32;
+        let w = SIZE;
+        let theme = seed + 1;
+        let rnd = |a: usize, b: usize| -> usize {
+            let mut h = (a as u32).wrapping_mul(374_761_393) ^ (b as u32).wrapping_mul(668_265_263) ^ (seed as u32 + 7).wrapping_mul(2_246_822_519);
+            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+            (h ^ (h >> 16)) as usize
+        };
+        for ly in 0..SIZE / LOT {
+            for lx in 0..SIZE / LOT {
+                let (ox, oy) = (lx * LOT, ly * LOT);
+                if ox < 140 && oy < 128 {
+                    continue;
+                }
+                let id = ly * 64 + lx;
+                let (cx, cy) = (ox + 16, oy + 16);
+                let at = |x: usize, y: usize| y * w + x;
+                let point = |x: usize, y: usize| V2::new(x as f32 + 0.5, y as f32 + 0.5);
+                // batu tersebar di tepi petak
+                for k in 0..10 {
+                    let (x, y) = (ox + 1 + rnd(id, k) % 30, oy + 1 + rnd(id, k + 40) % 4);
+                    cells[at(x, y)] = if k % 4 == 0 { 4 } else { 1 };
+                }
+                match rnd(id, 99) % 100 {
+                    0..=27 => {
+                        let h = 5 + (rnd(id, 1) % 3) as i32;
+                        let inside = |dx: i32, dz: i32| -> bool {
+                            let (ax, az) = (dx.abs(), dz.abs());
+                            match theme {
+                                1 => ax <= h && az < h,
+                                2 => ax.max(az) <= h && ax + az <= h + 3,
+                                3 => (ax <= h && az <= 2) || (az <= h && ax <= 2),
+                                4 => (ax * ax) * (h - 1) * (h - 1) + (az * az) * h * h <= h * h * (h - 1) * (h - 1),
+                                5 => ax + az <= h + 1,
+                                _ => ax <= h && az <= h && !(dx > 1 && dz < -1),
+                            }
+                        };
+                        for dz in -h - 1..=h + 1 {
+                            for dx in -h - 1..=h + 1 {
+                                if !inside(dx, dz) {
+                                    continue;
+                                }
+                                let i = at((cx as i32 + dx) as usize, (cy as i32 + dz) as usize);
+                                let edge = (-1..=1).any(|a| (-1..=1).any(|b| !inside(dx + a, dz + b)));
+                                roof[i] = true;
+                                if edge && !(dz > 2 && dx.abs() <= 1) {
+                                    cells[i] = 7;
+                                }
+                            }
+                        }
+                        self.loot.push(point(cx, cy - 1));
+                        self.minerals.push(point(cx + 1, cy));
+                    }
+                    28..=47 => {
+                        // lorong bangkai: dua dinding lambung, ujung terbuka
+                        for x in cx - 5..=cx + 5 {
+                            cells[at(x, cy - 2)] = 9;
+                            if x != cx && x != cx + 1 {
+                                cells[at(x, cy + 2)] = 9;
+                            }
+                        }
+                        cells[at(cx, cy - 2)] = 10;
+                        self.loot.push(point(cx - 2, cy));
+                        self.loot.push(point(cx + 3, cy));
+                    }
+                    48..=77 => {
+                        let kind = 11 + (rnd(id, 2) % 2) as u8;
+                        let open = kind == 12 && (theme == 2 || theme == 6);
+                        for dy in 0..5 {
+                            for dx in 0..5 {
+                                if !open || (dy == 2 && (dx == 0 || dx == 4)) {
+                                    cells[at(cx + dx - 2, cy + dy - 2)] = 9;
+                                }
+                            }
+                        }
+                        // gerbang/lengkungan: titik model di tiang kiri agar tengahnya bisa dilewati
+                        cells[at(if open { cx - 2 } else { cx }, cy)] = kind;
+                        self.minerals.push(point(cx + 4, cy));
+                    }
+                    78..=90 => {
+                        for k in 0..3 {
+                            let (bx, by) = (ox + 6 + k * 8, oy + 10 + rnd(id, 5 + k) % 10);
+                            for dy in 0..3 + k % 2 {
+                                for dx in 0..4 {
+                                    cells[at(bx + dx, by + dy)] = 2;
+                                }
+                            }
+                            cells[at(bx + 1, by + 6)] = 3;
+                        }
+                        self.loot.push(point(cx, oy + 26));
+                    }
+                    _ => {
+                        for k in 0..60 {
+                            cells[at(ox + 4 + rnd(id, 100 + k) % 24, oy + 6 + rnd(id, 200 + k) % 22)] = 1;
+                        }
+                        self.minerals.push(point(cx, oy + 29));
+                    }
+                }
+                if rnd(id, 3) % 5 == 0 {
+                    self.aliens.push(point(cx, oy + 29));
+                }
+            }
+        }
     }
 
     pub fn elev_at(&self, p: V2) -> f32 {
@@ -213,6 +355,22 @@ impl Map {
     }
 
     pub fn cell(&self, x: i32, y: i32) -> u8 {
+        if let Some((sx, sy, yaw)) = self.ship {
+            let (sn, cs) = yaw.sin_cos();
+            let (rx, ry) = (x as f32 + 0.5 - sx, y as f32 + 0.5 - sy);
+            if (rx * cs + ry * sn).abs() <= 1.45 && (ry * cs - rx * sn).abs() <= 1.45 {
+                return 5;
+            }
+        }
+        let base = self.base_cell(x, y);
+        if base == 5 && self.ship.is_some() {
+            0
+        } else {
+            base
+        }
+    }
+
+    fn base_cell(&self, x: i32, y: i32) -> u8 {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h {
             1
         } else {

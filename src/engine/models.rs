@@ -93,6 +93,10 @@ pub fn build_pose(shape: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink
     let bio = light(eye);
     let tooth = skin([232, 224, 196], T_FLAT);
     let maw = skin([70, 16, 22], T_SKIN);
+    if shape >= 40 {
+        build_species(shape - 40, color, eye, t, p, blink, pose, b);
+        return;
+    }
     match shape {
         0 => {
             // Grazer: herbivora gemuk berkaki empat, bersirip punggung dan berantena
@@ -331,7 +335,8 @@ pub fn build_station_fx(c: char, t: f32, fx: &StationFx, b: &mut Builder) {
             // pintu keluar: kusen, daun pintu geser, lampu status
             let open = (fx.door * 2.0).clamp(0.0, 1.0);
             b.bx([0.0, 0.9, -0.14], [0.5, 0.9, 0.04], dark);
-            b.bx([0.0, 0.86, -0.09], [0.38, 0.8, 0.012], glow([255, 190, 90]));
+            b.bx([0.0, 1.06, -0.09], [0.38, 0.6, 0.012], glow([110, 165, 200]));
+            b.bx([0.0, 0.26, -0.09], [0.38, 0.2, 0.012], glow([190, 205, 210]));
             b.bx([-0.76 * open, 0.86, -0.06], [0.38, 0.8, 0.02], steel);
             b.bx([-0.76 * open, 1.2, -0.035], [0.14, 0.1, 0.006], glow([150, 215, 255]));
             b.bx([0.0, 1.82, -0.07], [0.42, 0.05, 0.03], glow(if open > 0.5 { [70, 255, 110] } else { [255, 70, 60] }));
@@ -549,6 +554,286 @@ mod tests {
             let mut b = Builder::new(0.5, 0.6);
             build_station(c, 1.0, &mut b);
             assert!(!b.tris.is_empty(), "stasiun {} kosong", c);
+        }
+    }
+}
+
+/// Model khas per spesies (nomor = urutan di `SPECIES`).
+#[allow(clippy::too_many_arguments)]
+fn build_species(id: u8, color: [u8; 3], eye: [u8; 3], t: f32, p: f32, blink: bool, pose: &Pose, b: &mut Builder) {
+    let (w, g, atk) = (pose.walk, pose.amt, pose.atk);
+    let color = if pose.hurt > 0.0 { mix_col(color, [255, 255, 255], (pose.hurt * 0.75).min(0.75)) } else { color };
+    let base = skin(color, T_SPOTS);
+    let dark = skin(tint(color, 0.55), T_SKIN);
+    let pale = skin(tint(color, 1.35), T_SKIN);
+    let eyes = if blink { skin(tint(color, 0.4), T_FLAT) } else { light(eye) };
+    let bio = light(eye);
+    let tooth = skin([232, 224, 196], T_FLAT);
+    let step = |i: f32| (w + i * 1.9).sin() * 0.09 * g;
+    let pair = |b: &mut Builder, x: f32, y: f32, z: f32, r: f32| {
+        for sd in [-x, x] {
+            b.ell([sd, y, z], [r, r, r], eyes);
+        }
+    };
+    // `n` pasang kaki beruas
+    let legs = |b: &mut Builder, n: usize, hip: f32, reach: f32, knee: f32, r: f32| {
+        for i in 0..n {
+            let z = if n == 1 { 0.0 } else { 0.28 - i as f32 * 0.56 / (n - 1) as f32 };
+            for (k, sd) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let o = step(i as f32 + k as f32 * 1.6);
+                leg(b, [sd * 0.14, hip, z], [sd * reach * 0.7, knee, z + o], [sd * reach, 0.0, z * 1.3 + o], r, dark);
+            }
+        }
+    };
+    match id {
+        4 => {
+            // Furnace Guard: golem tungku berbahu lebar dengan cerobong
+            b.bx([0.0, 0.6, 0.0], [0.28, 0.25, 0.18], base);
+            b.bx([0.0, 0.58, 0.19], [0.13, 0.1, 0.01], bio);
+            b.bx([0.0, 0.93, 0.04], [0.13, 0.09, 0.12], dark);
+            pair(b, 0.06, 0.94, 0.17, 0.028);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.18, 0.8, -0.1], [sd * 0.22, 1.12, -0.16], 0.07, 0.07, 6, dark, true);
+                leg(b, [sd * 0.32, 0.74, 0.0], [sd * 0.46, 0.45, 0.05 + atk * 0.2], [sd * 0.42, 0.2, 0.2 + atk * 0.3], 0.11, base);
+            }
+            legs(b, 1, 0.38, 0.24, 0.2, 0.12);
+        }
+        5 => {
+            // Ash Hunter: anjing abu bermoncong panjang dan berekor cambuk
+            b.ell([0.0, 0.45, -0.05], [0.13, 0.13, 0.34], base);
+            b.tube([0.0, 0.52, 0.22], [0.0, 0.56, 0.62], 0.12, 0.03, 6, dark, true);
+            pair(b, 0.07, 0.6, 0.34, 0.03);
+            tentacle(b, [0.0, 0.48, -0.36], [0.0, 0.4, -0.9], 0.6, 0.05, dark, t, p, 0.12);
+            legs(b, 2, 0.42, 0.22, 0.2, 0.055);
+        }
+        7 => {
+            // Slag Beetle: kumbang berkubah dengan tanduk capit
+            b.ell([0.0, 0.36, -0.06], [0.36, 0.27, 0.4], base);
+            b.bx([0.0, 0.62, -0.06], [0.012, 0.02, 0.32], bio);
+            b.ell([0.0, 0.27, 0.34], [0.17, 0.12, 0.13], dark);
+            pair(b, 0.09, 0.33, 0.44, 0.03);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.11, 0.26, 0.42], [sd * (0.04 + 0.1 * (1.0 - atk)), 0.3, 0.72], 0.05, 0.0, 4, tooth, false);
+            }
+            legs(b, 3, 0.26, 0.48, 0.3, 0.045);
+        }
+        8 => {
+            // Glint Wraith: inti kristal melayang dikelilingi pecahan
+            b.tube([0.0, 0.6, 0.0], [0.0, 1.05, 0.0], 0.17, 0.0, 4, pale, false);
+            b.tube([0.0, 0.6, 0.0], [0.0, 0.15, 0.0], 0.17, 0.0, 4, base, false);
+            pair(b, 0.06, 0.68, 0.16, 0.035);
+            for k in 0..5 {
+                let a = t * 1.5 + k as f32 * 1.256;
+                let c = [a.cos() * 0.4, 0.55 + (a * 2.0).sin() * 0.12, a.sin() * 0.4];
+                b.tube(c, [c[0] * 1.15, c[1] + 0.2, c[2] * 1.15], 0.055, 0.0, 3, bio, false);
+            }
+        }
+        9 => {
+            // Lode Titan: raksasa batu magnet berlengan raksasa
+            b.ell([0.0, 0.68, 0.0], [0.33, 0.28, 0.24], base);
+            b.ell([0.0, 0.98, 0.1], [0.13, 0.1, 0.11], dark);
+            pair(b, 0.06, 0.99, 0.2, 0.03);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.22, 0.85, -0.05], [sd * 0.34, 1.25, -0.12], 0.12, 0.0, 5, pale, false);
+                b.tube([sd * 0.3, 0.75, 0.0], [sd * 0.52, 0.25 + atk * 0.45, 0.2], 0.09, 0.17, 6, dark, true);
+                b.ell([sd * 0.53, 0.2 + atk * 0.45, 0.22], [0.16, 0.14, 0.16], base);
+            }
+            legs(b, 1, 0.45, 0.22, 0.24, 0.14);
+        }
+        10 => {
+            // Frost Mole: gumpalan berbulu es bercakar gali
+            b.ell([0.0, 0.3, -0.05], [0.3, 0.27, 0.36], base);
+            b.tube([0.0, 0.29, 0.24], [0.0, 0.23, 0.5], 0.11, 0.03, 6, pale, true);
+            b.ell([0.0, 0.23, 0.52], [0.045, 0.045, 0.045], bio);
+            pair(b, 0.09, 0.4, 0.3, 0.022);
+            for sd in [-1.0f32, 1.0] {
+                for k in 0..3 {
+                    let x = sd * (0.22 + k as f32 * 0.06);
+                    b.tube([x, 0.14, 0.24], [x * 1.1, 0.01, 0.46 + step(sd)], 0.028, 0.0, 4, tooth, false);
+                }
+            }
+        }
+        11 => {
+            // Hydrocarbon Leech: lintah beruas dengan mulut pengisap
+            for k in 0..6 {
+                let f = k as f32;
+                let x = (t * 3.0 + p - f * 0.9).sin() * 0.07;
+                let r = 0.15 - f * 0.018;
+                b.ell([x, r, 0.25 - f * 0.17], [r, r, 0.12], if k % 2 == 0 { base } else { dark });
+            }
+            b.tube([0.0, 0.16, 0.3], [0.0, 0.35 + atk * 0.3, 0.55], 0.09, 0.13, 8, dark, false);
+            b.ell([0.0, 0.35 + atk * 0.3, 0.55], [0.08, 0.08, 0.03], bio);
+        }
+        12 => {
+            // Ice Howler: kera es bersurai duri
+            b.ell([0.0, 0.58, 0.0], [0.22, 0.26, 0.2], base);
+            b.ell([0.0, 0.9, 0.12], [0.13, 0.12, 0.12], pale);
+            b.ell([0.0, 0.85 - atk * 0.06, 0.23], [0.06, 0.03 + atk * 0.05, 0.03], dark);
+            pair(b, 0.055, 0.94, 0.22, 0.028);
+            for k in 0..5 {
+                let a = k as f32 * 0.7 - 1.4;
+                b.tube([a.sin() * 0.15, 0.85, 0.0], [a.sin() * 0.42, 0.85 + a.cos() * 0.35, -0.12], 0.05, 0.0, 4, tooth, false);
+            }
+            for sd in [-1.0f32, 1.0] {
+                leg(b, [sd * 0.2, 0.7, 0.0], [sd * 0.4, 0.4, 0.1], [sd * 0.3, 0.04, 0.26 + step(sd)], 0.085, base);
+            }
+            legs(b, 1, 0.38, 0.2, 0.2, 0.09);
+        }
+        13 => {
+            // Storm Ray: pari terbang bersayap lebar
+            let flap = (t * 4.0 + p).sin() * 0.16;
+            b.ell([0.0, 0.6, 0.0], [0.16, 0.08, 0.28], base);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.08, 0.6, 0.02], [sd * 0.72, 0.6 + flap, -0.1], 0.1, 0.0, 3, dark, false);
+                b.tube([sd * 0.06, 0.6, 0.22], [sd * 0.14, 0.62, 0.46], 0.04, 0.0, 4, pale, false);
+            }
+            pair(b, 0.08, 0.66, 0.24, 0.03);
+            tentacle(b, [0.0, 0.6, -0.24], [0.0, 0.0, -1.0], 0.65, 0.04, bio, t, p, 0.1);
+        }
+        14 => {
+            // Deep Whisper: sosok kerudung bermata tunggal
+            b.tube([0.0, 1.0, 0.0], [0.0, 0.3, 0.0], 0.1, 0.3, 8, dark, false);
+            b.ell([0.0, 0.98, 0.02], [0.15, 0.16, 0.14], base);
+            b.ell([0.0, 0.98, 0.15], [0.065, 0.065, 0.035], eyes);
+            for k in 0..4 {
+                let a = k as f32 * 1.57 + 0.8;
+                tentacle(b, [a.cos() * 0.18, 0.34, a.sin() * 0.18], [0.0, -1.0, 0.0], 0.32, 0.035, pale, t, p + a, 0.09);
+            }
+        }
+        15 => {
+            // Abyssal Mother: ubur-ubur raksasa dengan telur bercahaya
+            let pulse = 1.0 + 0.08 * (t * 2.0 + p).sin();
+            b.ell([0.0, 0.9, 0.0], [0.42 * pulse, 0.3, 0.42 * pulse], base);
+            pair(b, 0.14, 0.88, 0.4, 0.05);
+            for k in 0..8 {
+                let a = k as f32 * 0.785;
+                tentacle(b, [a.cos() * 0.28, 0.72, a.sin() * 0.28], [a.cos() * 0.25, -1.0, a.sin() * 0.25], 0.68, 0.045, dark, t, p + a, 0.11);
+                if k % 2 == 0 {
+                    b.ell([a.cos() * 0.17, 0.57, a.sin() * 0.17], [0.09, 0.1, 0.09], bio);
+                }
+            }
+        }
+        16 => {
+            // Tunnel Weaver: laba-laba berkaki panjang
+            b.ell([0.0, 0.45, -0.24], [0.2, 0.18, 0.24], base);
+            b.ell([0.0, 0.4, 0.1], [0.13, 0.1, 0.15], dark);
+            b.ell([0.0, 0.64, -0.26], [0.06, 0.03, 0.1], bio);
+            pair(b, 0.045, 0.45, 0.23, 0.028);
+            pair(b, 0.1, 0.44, 0.19, 0.018);
+            legs(b, 4, 0.4, 0.66, 0.72, 0.032);
+        }
+        17 => {
+            // Teal Brute: banteng lapis baja bertanduk
+            b.ell([0.0, 0.55, -0.05], [0.33, 0.3, 0.4], base);
+            b.bx([0.0, 0.84, -0.1], [0.2, 0.05, 0.24], dark);
+            b.ell([0.0, 0.46, 0.4], [0.18, 0.17, 0.16], dark);
+            pair(b, 0.09, 0.52, 0.53, 0.028);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.14, 0.56, 0.42], [sd * 0.44, 0.78 - atk * 0.2, 0.62], 0.075, 0.0, 6, tooth, false);
+            }
+            legs(b, 2, 0.34, 0.34, 0.18, 0.12);
+        }
+        18 => {
+            // Prism Stalker: belalang sembah kristal
+            b.tube([0.0, 0.35, -0.35], [0.0, 0.55, 0.05], 0.03, 0.1, 5, base, false);
+            b.tube([0.0, 0.55, 0.05], [0.0, 0.92, 0.18], 0.08, 0.05, 5, pale, true);
+            b.tube([0.0, 1.0, 0.16], [0.0, 0.9, 0.34], 0.13, 0.0, 3, dark, false);
+            pair(b, 0.1, 1.01, 0.2, 0.045);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.08, 0.76, 0.14], [sd * 0.3, 0.95, 0.24], 0.04, 0.035, 4, dark, false);
+                b.tube([sd * 0.3, 0.95, 0.24], [sd * 0.2, 0.5 + atk * 0.25, 0.55], 0.055, 0.0, 3, bio, false);
+            }
+            legs(b, 2, 0.45, 0.36, 0.52, 0.03);
+        }
+        19 => {
+            // Canyon Crawler: kalajengking bercapit dengan ekor sengat
+            b.ell([0.0, 0.22, 0.0], [0.2, 0.11, 0.3], base);
+            pair(b, 0.06, 0.31, 0.27, 0.025);
+            let tail = [[0.0, 0.25, -0.28], [0.0, 0.5, -0.5], [0.0, 0.8, -0.38], [0.0, 0.86, -0.08 + atk * 0.3]];
+            for k in 0..3 {
+                b.tube(tail[k], tail[k + 1], 0.075 - k as f32 * 0.012, 0.06 - k as f32 * 0.012, 5, dark, true);
+            }
+            b.tube(tail[3], [0.0, 0.7, 0.1 + atk * 0.3], 0.05, 0.0, 4, bio, false);
+            for sd in [-1.0f32, 1.0] {
+                leg(b, [sd * 0.14, 0.22, 0.22], [sd * 0.38, 0.3, 0.34], [sd * 0.3, 0.2, 0.55], 0.055, dark);
+                b.ell([sd * 0.29, 0.2, 0.6], [0.09, 0.06, 0.13], base);
+            }
+            legs(b, 3, 0.2, 0.42, 0.26, 0.03);
+        }
+        20 => {
+            // Acid Mothling: ngengat bersayap empat
+            let flap = (t * 12.0 + p).sin() * 0.2;
+            b.ell([0.0, 0.6, -0.08], [0.08, 0.08, 0.2], dark);
+            b.ell([0.0, 0.65, 0.16], [0.1, 0.1, 0.09], base);
+            pair(b, 0.07, 0.68, 0.23, 0.045);
+            for sd in [-1.0f32, 1.0] {
+                b.tube([sd * 0.06, 0.66, 0.02], [sd * 0.55, 0.86 + flap, 0.1], 0.02, 0.17, 3, pale, true);
+                b.tube([sd * 0.06, 0.6, -0.1], [sd * 0.4, 0.5 - flap, -0.3], 0.02, 0.12, 3, base, true);
+                b.tube([sd * 0.04, 0.74, 0.18], [sd * 0.18, 0.95, 0.3], 0.012, 0.012, 3, bio, false);
+            }
+        }
+        21 => {
+            // Sun Skimmer: piringan layar surya melayang
+            b.tube([0.0, 0.62, 0.0], [0.0, 0.68, 0.0], 0.42, 0.34, 10, base, true);
+            b.ell([0.0, 0.7, 0.0], [0.17, 0.12, 0.17], pale);
+            pair(b, 0.07, 0.72, 0.17, 0.03);
+            b.tube([0.0, 0.75, -0.12], [0.0, 1.1, -0.3], 0.14, 0.0, 3, bio, false);
+            for k in 0..3 {
+                tentacle(b, [(k as f32 - 1.0) * 0.18, 0.61, 0.0], [0.0, -1.0, 0.0], 0.3, 0.02, dark, t, p + k as f32, 0.07);
+            }
+        }
+        22 => {
+            // Tar Wader: tripod jangkung berkaki kurus
+            b.ell([0.0, 0.92, 0.0], [0.24, 0.17, 0.24], base);
+            b.ell([0.0, 0.92, 0.23], [0.07, 0.07, 0.04], eyes);
+            for k in 0..3 {
+                let a = k as f32 * 2.094 + 1.57;
+                let o = step(k as f32 * 1.3);
+                leg(b, [a.cos() * 0.14, 0.85, a.sin() * 0.14], [a.cos() * 0.45, 0.62 + o.abs(), a.sin() * 0.45], [a.cos() * 0.4, 0.0, a.sin() * 0.4 + o], 0.045, dark);
+            }
+            tentacle(b, [0.0, 0.8, 0.0], [0.0, -1.0, 0.0], 0.42, 0.05, dark, t, p, 0.1);
+        }
+        23 => {
+            // Reef Drifter: koral berjalan
+            b.ell([0.0, 0.24, 0.0], [0.3, 0.18, 0.3], base);
+            pair(b, 0.09, 0.28, 0.29, 0.038);
+            for k in 0..6 {
+                let a = k as f32 * 1.047;
+                let tip = [a.cos() * 0.3, 0.62 + (t * 1.5 + a).sin() * 0.06, a.sin() * 0.3];
+                b.tube([a.cos() * 0.12, 0.36, a.sin() * 0.12], tip, 0.055, 0.035, 5, pale, false);
+                b.ell(tip, [0.055, 0.055, 0.055], bio);
+            }
+            legs(b, 3, 0.18, 0.36, 0.14, 0.04);
+        }
+        24 => {
+            // Prism Crawler: kadal berduri kristal
+            b.ell([0.0, 0.24, 0.0], [0.15, 0.12, 0.34], base);
+            b.tube([0.0, 0.26, 0.28], [0.0, 0.25, 0.62], 0.13, 0.05, 4, dark, true);
+            pair(b, 0.08, 0.34, 0.42, 0.028);
+            for k in 0..5 {
+                let z = 0.22 - k as f32 * 0.13;
+                b.tube([0.0, 0.32, z], [(k % 2) as f32 * 0.14 - 0.07, 0.68, z - 0.1], 0.07, 0.0, 4, bio, false);
+            }
+            tentacle(b, [0.0, 0.22, -0.3], [0.0, -0.2, -1.0], 0.5, 0.07, base, t, p, 0.14);
+            legs(b, 2, 0.22, 0.38, 0.24, 0.05);
+        }
+        _ => {
+            // Core Devourer: cacing raksasa bermulut lingkaran taring
+            let mut prev = [0.0, 0.0, -0.3];
+            for k in 1..6 {
+                let f = k as f32 / 5.0;
+                let next = [(t * 1.8 + p + f * 3.0).sin() * 0.12 * f, f * 1.0, -0.3 + f * f * 0.55];
+                b.tube(prev, next, 0.3 - f * 0.08, 0.28 - f * 0.08, 8, if k % 2 == 0 { base } else { dark }, true);
+                prev = next;
+            }
+            b.ell([prev[0], prev[1], prev[2] + 0.12], [0.15, 0.15, 0.08], skin([70, 16, 22], T_SKIN));
+            for k in 0..8 {
+                let a = k as f32 * 0.785;
+                let (s, c) = a.sin_cos();
+                let r = 0.2 + atk * 0.1;
+                b.tube([prev[0] + c * r, prev[1] + s * r, prev[2] + 0.12], [prev[0] + c * 0.08, prev[1] + s * 0.08, prev[2] + 0.34], 0.045, 0.0, 4, tooth, false);
+            }
+            pair(b, 0.2, 1.14, 0.26, 0.04);
         }
     }
 }

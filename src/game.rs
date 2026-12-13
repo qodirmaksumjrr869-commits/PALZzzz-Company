@@ -50,13 +50,18 @@ pub struct Game {
     sim_map: Map,
     sim_loc: Location,
     board_cd: f32,
-    sim_ship: Option<(i32, i32)>,
+    sim_ship: Option<(u32, u32, u32)>,
+    last_heading: f32,
+    /// animasi perjalanan: sedang terbang, sisa waktu mendarat, dilewati pemain
+    travel_seen: bool,
+    land_t: f32,
+    flight_skip: bool,
     outside: u8,
     cam_yaw: f32,
     cam_override: Option<Camera>,
     drive_cd: f32,
     elev_y: f32,
-    roll: f32,
+    roll: [f32; 2],
     last_ship: Option<V2>,
     controls: Controls,
     audio: Audio,
@@ -131,12 +136,16 @@ impl Game {
             sim_loc: Location::Ship,
             board_cd: 0.0,
             sim_ship: None,
+            last_heading: 0.0,
+            travel_seen: false,
+            land_t: 0.0,
+            flight_skip: false,
             outside: 0,
             cam_yaw: 0.0,
             cam_override: None,
             drive_cd: 0.0,
             elev_y: 0.0,
-            roll: 0.0,
+            roll: [0.0; 2],
             last_ship: None,
             controls: Controls::new(),
             audio,
@@ -311,6 +320,8 @@ impl Game {
         self.map = self.view_map();
         self.outside = 0;
         self.sim_ship = None;
+        self.travel_seen = false;
+        self.land_t = 0.0;
         self.renderer.tracks.clear();
         self.controls.release();
         self.pitch = 0.0;
@@ -552,7 +563,7 @@ impl Game {
         if self.role != Role::Client && !(self.role == Role::Single && self.paused) {
             self.world.step(dt, &self.sim_map);
         }
-        let ship_cell = self.world.ship_pos.map(|p| (p.x as i32, p.y as i32));
+        let ship_cell = self.world.ship_pos.map(|p| (p.x.to_bits(), p.y.to_bits(), self.world.ship_heading.to_bits()));
         if self.world.location != self.sim_loc || ship_cell != self.sim_ship {
             if self.world.location != self.sim_loc {
                 self.renderer.tracks.clear();
@@ -567,7 +578,14 @@ impl Game {
         // jejak dan putaran roda (lokal di tiap perangkat)
         if let (Some(now), Some(old)) = (self.world.ship_pos, self.last_ship) {
             let d = now.dist(old);
-            self.roll += d;
+            // maju/mundur + selisih kiri/kanan saat berbelok
+            let h = self.world.ship_heading;
+            let turn = (h - self.last_heading) * 1.6;
+            let step = if (now - old).x * h.cos() + (now - old).y * h.sin() < 0.0 { -d } else { d };
+            if d < 2.0 && turn.abs() < 2.0 {
+                self.roll[0] += step + turn;
+                self.roll[1] += step - turn;
+            }
             if d > 0.001 && self.renderer.tracks.last().map_or(true, |t| V2::new(t[0], t[1]).dist(now) > 0.5) {
                 self.renderer.tracks.push([now.x, now.y, self.world.ship_heading]);
                 if self.renderer.tracks.len() > 90 {
@@ -576,6 +594,7 @@ impl Game {
             }
         }
         self.last_ship = self.world.ship_pos;
+        self.last_heading = self.world.ship_heading;
         self.board_cd = (self.board_cd - dt).max(0.0);
         if self.view_loc() != self.map_loc {
             self.on_location_change();
@@ -623,6 +642,10 @@ impl Game {
             self.scan_on = !self.scan_on;
         }
 
+        if self.flight_frame(pi, dt, tap) {
+            return;
+        }
+
         if self.outside > 0 {
             self.outside_frame(pi, cs, dt);
             return;
@@ -663,6 +686,16 @@ impl Game {
                 self.cmd(Cmd::Board);
             }
             let pos = self.world.players[pi].pos;
+            if self.aboard() && self.world.door_open && self.world.location != Location::Ship && self.board_cd <= 0.0 {
+                let door = self.map.stations.iter().find(|s| s.0 == 'P').map(|s| s.1);
+                if door.map_or(false, |d| pos.x <= d.x && (pos.y - d.y).abs() < 0.48) {
+                    self.board_cd = 1.0;
+                    if let Some(c) = self.client.as_ref() {
+                        c.send_input_now(&self.world.players[pi]);
+                    }
+                    self.cmd(Cmd::Disembark);
+                }
+            }
             // barang planet tidak bisa diambil dari dalam pesawat
             let ground: &[_] = if self.aboard() { &[] } else { &self.world.ground };
             target = interaction::find(&self.map, ground, pos);
@@ -1108,7 +1141,14 @@ impl Game {
             let atk = if a.state == AiState::Attack && a.attack_cd > 0.85 { (((1.3 - a.attack_cd) / 0.45) * std::f32::consts::PI).sin().max(0.0) } else { 0.0 };
             let hurt = (a.hurt / combat::HURT_TIME).clamp(0.0, 1.0);
             let fall = if dead { (a.dead_t / 0.5).clamp(0.0, 1.0) } else { 0.0 };
-            sprites.push(SpriteDraw { pos: a.pos, shape: s.shape, color, eye: s.eye, size: s.size, lift, yaw, pose: Pose { walk, amt, atk, hurt }, fall });
+            // lima model lama masing-masing untuk satu spesies, sisanya model sendiri
+            let shape = match a.sp {
+                i @ 0..=2 => i as u8,
+                3 => 4,
+                6 => 3,
+                i => 40 + i as u8,
+            };
+            sprites.push(SpriteDraw { pos: a.pos, shape, color, eye: s.eye, size: s.size, lift, yaw, pose: Pose { walk, amt, atk, hurt }, fall });
         }
         // penjaga toko yang keluar dari mejanya
         if matches!(self.world.location, Location::Ship) && self.world.shop.mode != ShopMode::Behind {
@@ -1176,15 +1216,104 @@ impl Game {
         self.renderer.render(&self.map, &cam, &atm, &sprites, torch, fx.light, self.time, height, alive);
     }
 
+    /// Animasi meluncur di luar angkasa lalu mendarat. `true` = layar dipakai animasi.
+    fn flight_frame(&mut self, pi: usize, dt: f32, tap: Option<Vec2>) -> bool {
+        const LAND_SECS: f32 = 6.0;
+        let travel = self.world.company.ship.travel.as_ref().map(|t| (t.progress.clamp(0.0, 1.0), t.to));
+        if travel.is_some() && !self.travel_seen {
+            self.travel_seen = true;
+            self.flight_skip = false;
+            self.land_t = 0.0;
+            self.outside = 0;
+            self.panel.panel = Panel::None;
+        }
+        if travel.is_none() && self.travel_seen {
+            self.travel_seen = false;
+            if !self.flight_skip && matches!(self.world.location, Location::Planet(_)) {
+                self.land_t = LAND_SECS;
+                self.panel.panel = Panel::None;
+            }
+        }
+        if (travel.is_none() && self.land_t <= 0.0) || self.flight_skip || self.paused || self.panel.panel != Panel::None {
+            return false;
+        }
+        if let Some(c) = self.client.as_mut() {
+            c.send_input(&self.world.players[pi], dt);
+        }
+        let (sw, sh, k) = (screen_width(), screen_height(), ui::u());
+        let time = get_time() as f32;
+        let label = if let Some((pr, to)) = travel {
+            let def = to.def();
+            // 0..0.65 melesat penuh, sesudahnya mengerem
+            let brake = ((pr - 0.65) / 0.35).clamp(0.0, 1.0);
+            let speed = 1.0 - 0.93 * brake * (2.0 - brake);
+            clear_background(Color::new(0.01, 0.01, 0.04, 1.0));
+            // jarak bintang dihitung dari progres agar tidak melompat saat melambat
+            let dist = pr.min(0.65) * 9.0 + brake * (1.0 - 0.5 * brake) * 6.3;
+            for i in 0..150 {
+                let r = |n: f32| ((i as f32 * n).sin() * 43758.547).rem_euclid(1.0);
+                let x = (r(12.9) - dist * (0.5 + r(4.1))).rem_euclid(1.0) * sw * 1.3 - sw * 0.15;
+                let y = r(78.2) * sh;
+                let len = (2.0 + 130.0 * speed * (0.3 + r(3.7))) * k;
+                draw_line(x, y, x + len, y, (0.6 + 1.6 * r(9.3)) * k, Color::new(0.7, 0.85, 1.0, 0.35 + 0.6 * r(5.5)));
+            }
+            // planet tujuan membesar di depan (kanan)
+            let col = def.atm.floor;
+            let grow = sh * (0.04 + 0.95 * pr.powi(4));
+            let px = sw * 0.92 + grow * 0.25;
+            draw_circle(px, sh * 0.5, grow * 1.08, Color::from_rgba(def.atm.fog[0], def.atm.fog[1], def.atm.fog[2], 90));
+            draw_circle(px, sh * 0.5, grow, Color::from_rgba(col[0], col[1], col[2], 255));
+            // kapal tampak samping, hidung ke kanan, bergetar saat ngebut
+            let (x, y) = (sw * (0.36 + 0.06 * brake), sh * 0.5 + (time * 40.0).sin() * 1.6 * speed * k + (time * 2.0).sin() * 3.0 * k);
+            let rect = |dx: f32, dy: f32, w: f32, h: f32, c: Color| draw_rectangle(x + dx * k, y + dy * k, w * k, h * k, c);
+            let hull = Color::from_rgba(150, 146, 136, 255);
+            let dark = Color::from_rgba(54, 54, 60, 255);
+            for dy in [-22.0f32, 0.0, 22.0] {
+                let len = (20.0 + 90.0 * speed + (time * 45.0 + dy).sin() * 8.0) * k;
+                draw_triangle(vec2(x - 74.0 * k, y + (dy - 8.0) * k), vec2(x - 74.0 * k, y + (dy + 8.0) * k), vec2(x - 74.0 * k - len, y + dy * k), Color::new(1.0, 0.65, 0.25, 0.9));
+                rect(-76.0, dy - 9.0, 18.0, 18.0, dark);
+            }
+            rect(-60.0, -34.0, 120.0, 68.0, hull);
+            rect(-44.0, -44.0, 88.0, 10.0, Color::from_rgba(158, 84, 42, 255));
+            rect(-36.0, 34.0, 72.0, 8.0, dark);
+            draw_triangle(vec2(x + 60.0 * k, y - 34.0 * k), vec2(x + 60.0 * k, y + 34.0 * k), vec2(x + 96.0 * k, y), hull);
+            for i in 0..3 {
+                rect(-38.0 + i as f32 * 30.0, -14.0, 17.0, 13.0, Color::from_rgba(150, 215, 255, 255));
+            }
+            rect(-12.0, -70.0, 4.0, 26.0, dark);
+            rect(-40.0, -78.0, 60.0, 9.0, Color::from_rgba(40, 64, 130, 255));
+            format!("{} {}", if brake > 0.0 { "Mengerem, mendekati" } else { "Melesat menuju" }, def.name)
+        } else {
+            self.land_t = (self.land_t - dt).max(0.0);
+            // turun cepat lalu makin pelan menjelang menyentuh tanah
+            let left = self.land_t / LAND_SECS;
+            let alt = 9.0 * left * left;
+            let map = self.sim_map.clone();
+            let ship = crate::engine::renderer::lander_center(&map).map_or(map.spawn, |c| V2::new(c.0, c.1));
+            let shake = (time * 31.0).sin() * 0.012 * left;
+            let dir = 0.6f32;
+            let cam = Camera { pos: ship + V2::from_angle(dir) * 10.0, angle: dir + std::f32::consts::PI + shake, pitch: (0.5 * alt - 0.9) / 10.0, dy: 1.6 + 0.5 * alt };
+            if let Location::Planet(p) = self.world.location {
+                self.renderer.ship_fx = ShipFx { alt, ..Default::default() };
+                let height = self.settings.render_height();
+                self.renderer.render(&map, &cam, &p.def().atm, &[], false, 8.0, self.time, height, false);
+            }
+            "Mendarat...".to_string()
+        };
+        ui::text_c(&label, sw * 0.5, 30.0 * k, 18.0 * k, ui::c_accent());
+        if ui::button(Rect::new(sw - 120.0 * k, sh - 46.0 * k, 104.0 * k, 32.0 * k), "Lewati", tap, true) {
+            self.flight_skip = true;
+            self.land_t = 0.0;
+        }
+        true
+    }
+
     /// Keadaan visual pesawat di planet (pintu, roda, posisi saat bergerak).
     fn ship_fx(&self) -> ShipFx {
         let mut fx = ShipFx { door: self.door_anim, button: 1.0 - (self.button_t * 2.0 - 1.0).abs(), flame: 0.0, ..Default::default() };
-        if let Some(p) = self.world.ship_pos {
-            let off = [p.x - (p.x.floor() + 0.5), p.y - (p.y.floor() + 0.5)];
-            let moving = off[0].abs() + off[1].abs() > 0.001;
+        if self.world.ship_pos.is_some() {
             fx.wheels = true;
-            fx.off = off;
-            fx.yaw = if moving { self.world.ship_heading } else { 0.0 };
+            fx.yaw = self.world.ship_heading;
             fx.roll = self.roll;
         }
         fx

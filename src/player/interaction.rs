@@ -23,8 +23,7 @@ pub fn find(map: &Map, ground: &[GroundItem], pos: V2) -> Option<Target> {
         }
     }
     // tombol pintu & tangga di badan pesawat pendarat
-    if let Some((cx, cz)) = crate::engine::renderer::lander_center(map) {
-        let btn = V2::new(cx + 1.4, cz + 0.88);
+    if let Some(btn) = crate::engine::lander::to_world(map, 1.4, 0.88) {
         let d = pos.dist(btn);
         if d < 1.9 && best.map_or(true, |b| d < b.0) {
             best = Some((d, Target::Station('D')));

@@ -42,6 +42,7 @@ pub fn save(slot: usize, world: &World) -> Result<(), String> {
     }
     w.location = Location::Ship;
     w.ship_pos = None;
+        w.ship_heading = 0.0;
     w.aliens.clear();
     w.ground.clear();
     w.company.ship.travel = None;

@@ -5,15 +5,30 @@ use crate::engine::collision::{move_circle, stuck};
 use crate::engine::renderer::lander_center;
 use crate::planets::Map;
 
-const HALF_W: f32 = 0.32;
+const HALF_W: f32 = 0.58;
 const TOP_X: f32 = 1.2;
 const FOOT_X: f32 = 2.45;
-const RAIL_END: f32 = 2.15;
 /// tinggi ambang pintu dari tanah
 const FLOOR_Y: f32 = 0.78;
 
+fn yaw(map: &Map) -> f32 {
+    map.ship.map_or(0.0, |s| s.2)
+}
+
+/// Titik lokal pesawat (x ke arah pintu) menjadi koordinat peta.
+pub fn to_world(map: &Map, x: f32, z: f32) -> Option<V2> {
+    lander_center(map).map(|(cx, cz)| {
+        let (s, c) = yaw(map).sin_cos();
+        V2::new(cx + x * c - z * s, cz + x * s + z * c)
+    })
+}
+
 fn local(map: &Map, p: V2) -> Option<V2> {
-    lander_center(map).map(|(cx, cz)| V2::new(p.x - cx, p.y - cz))
+    lander_center(map).map(|(cx, cz)| {
+        let (s, c) = yaw(map).sin_cos();
+        let (dx, dz) = (p.x - cx, p.y - cz);
+        V2::new(dx * c + dz * s, dz * c - dx * s)
+    })
 }
 
 /// Apakah posisi berada di jalur tangga / ambang pintu.
@@ -36,22 +51,15 @@ pub fn at_door(map: &Map, p: V2) -> bool {
 
 /// Cukup dekat dengan pintu (validasi host, ada toleransi lag).
 pub fn near_door(map: &Map, p: V2) -> bool {
-    local(map, p).map_or(false, |l| l.y.abs() <= 0.7 && l.x >= 1.0 && l.x <= 2.1)
+    local(map, p).map_or(false, |l| l.y.abs() <= 0.9 && l.x >= 1.0 && l.x <= 2.1)
 }
 
 /// Titik di puncak tangga untuk pemain yang keluar dari pesawat.
 pub fn exit_pos(map: &Map) -> V2 {
-    lander_center(map).map_or(map.spawn, |(cx, cz)| V2::new(cx + 1.75, cz))
+    to_world(map, 1.75, 0.0).unwrap_or(map.spawn)
 }
 
 fn stopped(map: &Map, from: V2, to: V2, r: f32) -> bool {
-    if let (Some(a), Some(b)) = (local(map, from), local(map, to)) {
-        // pegangan tangga: bagian yang tinggi tidak bisa dimasuki/ditinggalkan dari samping
-        let by_rail = a.x >= TOP_X && a.x < RAIL_END && b.x >= TOP_X && b.x < RAIL_END;
-        if by_rail && (a.y.abs() <= HALF_W) != (b.y.abs() <= HALF_W) {
-            return true;
-        }
-    }
     !on_ladder(map, to) && stuck(map, from, to, r)
 }
 

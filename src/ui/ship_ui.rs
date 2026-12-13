@@ -78,13 +78,19 @@ fn radar(area: Rect, w: &World, planet: PlanetId, tap: Option<Vec2>, out: &mut P
     let k = u();
     let _ = planet;
     let map = w.location_map();
-    let cell = (area.w * 0.62 / map.w as f32).min(area.h / map.h as f32);
-    let (mw, mh) = (map.w as f32 * cell, map.h as f32 * cell);
-    let pt = |p: V2| (area.x + p.x * cell, area.y + p.y * cell);
+    // radar menampilkan jendela 96x96 petak di sekitar pesawat
+    let (vw, vh) = (map.w.min(96), map.h.min(96));
+    let center = lander_center(&map).map_or(map.spawn, |(x, z)| V2::new(x, z));
+    let ox = (center.x as usize).saturating_sub(vw / 2).min(map.w - vw);
+    let oy = (center.y as usize).saturating_sub(vh / 2).min(map.h - vh);
+    let cell = (area.w * 0.62 / vw as f32).min(area.h / vh as f32);
+    let (mw, mh) = (vw as f32 * cell, vh as f32 * cell);
+    let pt = |p: V2| (area.x + (p.x - ox as f32) * cell, area.y + (p.y - oy as f32) * cell);
+    let seen = |p: V2| p.x >= ox as f32 && p.y >= oy as f32 && p.x < (ox + vw) as f32 && p.y < (oy + vh) as f32;
     draw_rectangle(area.x, area.y, mw, mh, Color::new(0.0, 0.10, 0.06, 0.95));
-    for y in 0..map.h {
-        for x in 0..map.w {
-            if map.solid(x as i32, y as i32) {
+    for y in 0..vh {
+        for x in 0..vw {
+            if map.solid((x + ox) as i32, (y + oy) as i32) {
                 draw_rectangle(area.x + x as f32 * cell, area.y + y as f32 * cell, cell, cell, Color::new(0.2, 1.0, 0.5, 0.22));
             }
         }
@@ -99,16 +105,16 @@ fn radar(area: Rect, w: &World, planet: PlanetId, tap: Option<Vec2>, out: &mut P
     let len = reach_x.min(reach_y);
     draw_line(sx, sy, sx + s * len, sy - c * len, 2.0, Color::new(0.65, 1.0, 0.75, 0.8));
     draw_rectangle(sx - 1.5 * cell, sy - 1.5 * cell, 3.0 * cell, 3.0 * cell, c_accent());
-    for g in &w.ground {
+    for g in w.ground.iter().filter(|g| seen(g.pos)) {
         let (x, y) = pt(g.pos);
         draw_circle(x, y, cell * 0.4, Color::new(1.0, 0.9, 0.2, 0.9));
     }
     let threats: Vec<V2> = w.aliens.iter().filter(|a| a.state != AiState::Dead && !a.hidden).map(|a| a.pos).collect();
-    for p in &threats {
+    for p in threats.iter().filter(|p| seen(**p)) {
         let (x, y) = pt(*p);
         draw_circle(x, y, cell * 0.8, Color::new(1.0, 0.25, 0.2, 1.0));
     }
-    for p in w.players.iter().filter(|p| !p.aboard) {
+    for p in w.players.iter().filter(|p| !p.aboard && seen(p.pos)) {
         let (x, y) = pt(p.pos);
         draw_circle(x, y, cell * 0.8, Color::new(0.3, 0.9, 1.0, 1.0));
         text_c(&clip(&p.name, 10), x, y - cell * 1.8, 10.0 * k, Color::new(0.3, 0.9, 1.0, 1.0));
